@@ -45,7 +45,9 @@ import com.cinema.payment_service.repository.PaymentTransactionPromotionReposito
 import com.cinema.payment_service.repository.PromotionRepository;
 import com.cinema.payment_service.services.PaymentCustomerRankSettlementOutboxService;
 import com.cinema.payment_service.services.PaymentSessionService;
-import com.cinema.payment_service.services.PaymentLoyaltyOutboxService;
+import com.cinema.messaging.PaymentSucceededEvent;
+import com.cinema.payment_service.messaging.PaymentSucceededOutboxEntry;
+import com.cinema.payment_service.messaging.PaymentSucceededOutboxRepository;
 import com.cinema.payment_service.support.MomoPaymentGatewayClient;
 import com.cinema.payment_service.support.PromotionEngine;
 import com.cinema.payment_service.support.PromotionQuote;
@@ -75,7 +77,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.EnumSet;
 import java.util.UUID;
+import java.time.Instant;
 import java.util.stream.Collectors;
 
 @Service
@@ -100,7 +104,7 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
     private final RevenueReportSupport revenueReportSupport;
     private final PaymentMapper paymentMapper;
     private final ObjectMapper objectMapper;
-    private final PaymentLoyaltyOutboxService paymentLoyaltyOutboxService;
+    private final PaymentSucceededOutboxRepository paymentSucceededOutboxRepository;
     private final PaymentCustomerRankSettlementOutboxService paymentCustomerRankSettlementOutboxService;
 
     @Override
@@ -118,12 +122,38 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
         }
 
         UUID bookingId = request.getBookingId();
+        paymentTransactionRepository.lockCheckout(bookingId);
         String requestedPromotionCode = normalizePromotionCode(request.getPromotionCode());
         UUID requestedPromotionId = request.getPromotionId();
         validateRequestedLoyaltyPointsUnit(request.getLoyaltyPointsUsed());
         long requestedLoyaltyPointsUsed = normalizeRequestedLoyaltyPoints(request.getLoyaltyPointsUsed());
         BookingGrpcClient.BookingPaymentContext bookingContext = bookingGrpcClient.getBookingPaymentContext(bookingId);
         ensureRequesterCanCreateSessionForBooking(requesterUserId, requesterRole, bookingContext);
+        UUID idempotencyKey = request.getIdempotencyKey();
+        String invoiceNumber = idempotencyKey == null ? null : "PAY-" + bookingId + "-" + idempotencyKey;
+        String fingerprint = idempotencyKey == null ? null
+                : requestedPromotionId + "|" + requestedLoyaltyPointsUsed + "|" + requestedPromotionCode;
+        if (invoiceNumber != null) {
+            PaymentTransaction previous = paymentTransactionRepository.findByOrderInvoiceNumber(invoiceNumber)
+                    .orElse(null);
+            if (previous != null) {
+                if (!fingerprint.equals(previous.getCheckoutRequestFingerprint())) {
+                    throw new BusinessException(ErrorCode.BAD_REQUEST);
+                }
+                if (requiresTransactionOwnershipCheck(requesterRole)) {
+                    ensureRequesterOwnsTransaction(previous, requesterUserId);
+                }
+                return ActionMessageResponse.builder()
+                        .message(SuccessMessage.PAYMENT_SESSION_CREATED.getMessage())
+                        .build();
+            }
+        }
+        if (paymentTransactionRepository.findFirstByBookingIdAndStatusOrderByTimeCreatedDesc(
+                bookingId, PaymentTransactionStatus.PAID).isPresent()) {
+            return ActionMessageResponse.builder()
+                    .message(SuccessMessage.PAYMENT_SESSION_CREATED.getMessage())
+                    .build();
+        }
         ensureBookable(bookingContext);
 
         if ("PAID".equalsIgnoreCase(bookingContext.paymentStatus())
@@ -133,6 +163,9 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
                     PaymentTransactionStatus.PAID)
                     .orElseGet(() -> paymentTransactionRepository.findFirstByBookingIdOrderByTimeCreatedDesc(bookingId)
                             .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND)));
+            return ActionMessageResponse.builder()
+                    .message(SuccessMessage.PAYMENT_SESSION_CREATED.getMessage())
+                    .build();
         }
 
         PaymentTransaction latest = paymentTransactionRepository.findFirstByBookingIdOrderByTimeCreatedDesc(bookingId)
@@ -141,7 +174,7 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
             if (requiresTransactionOwnershipCheck(requesterRole)) {
                 ensureRequesterOwnsTransaction(latest, requesterUserId);
             }
-            if (isReusable(latest, bookingContext)
+            if (idempotencyKey == null && isReusable(latest, bookingContext)
                     && canReuseLatestTransaction(
                             latest,
                             requestedPromotionId,
@@ -170,7 +203,9 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
         transaction.setProductSubtotalSnapshot(normalizeAmount(bookingContext.productSubtotal()));
         transaction.setCurrency("VND");
         transaction.setPaymentMethod("MOMO_QR");
-        transaction.setOrderInvoiceNumber(buildInvoiceNumber(bookingContext.bookingId()));
+        transaction.setOrderInvoiceNumber(invoiceNumber == null
+                ? buildInvoiceNumber(bookingContext.bookingId()) : invoiceNumber);
+        transaction.setCheckoutRequestFingerprint(fingerprint);
         transaction.setStatus(PaymentTransactionStatus.PENDING);
         transaction.setExpiresAt(bookingContext.reservedUntil());
 
@@ -247,34 +282,40 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
         if (bookingId == null || requesterUserId == null) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
-        PaymentTransaction transaction = paymentTransactionRepository
-                .findFirstByBookingIdOrderByTimeCreatedDesc(bookingId)
+        PaymentTransaction transaction = paymentSucceededOutboxRepository.findByBookingId(bookingId)
+                .flatMap(entry -> paymentTransactionRepository.findById(entry.getId()))
+                .or(() -> paymentTransactionRepository.findFirstByBookingIdAndStatusOrderByTimeCreatedDesc(
+                        bookingId, PaymentTransactionStatus.PAID))
+                .or(() -> paymentTransactionRepository.findFirstByBookingIdOrderByTimeCreatedDesc(bookingId))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         ensureRequesterCanViewSession(transaction, requesterUserId, requesterRole);
         return toPaymentSessionResponse(transaction);
     }
 
     @Override
-    @Transactional(noRollbackFor = BusinessException.class)
+    @Transactional
     public ActionMessageResponse completeSession(UUID bookingId, UUID requesterUserId, String requesterRole) {
         if (bookingId == null || requesterUserId == null) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
 
+        paymentTransactionRepository.lockCheckout(bookingId);
         PaymentTransaction transaction = paymentTransactionRepository
-                .findFirstByBookingIdOrderByTimeCreatedDesc(bookingId)
+                .findTopByBookingIdOrderByTimeCreatedDesc(bookingId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         ensureRequesterCanCompleteSession(transaction, requesterUserId, requesterRole);
 
         if (transaction.getStatus() == PaymentTransactionStatus.PAID) {
-            enqueueLoyaltySync(transaction, "completeSession:alreadyPaid");
-            enqueuePaymentSettlement(transaction, "completeSession:alreadyPaid");
             return ActionMessageResponse.builder()
                     .message(SuccessMessage.PAYMENT_SESSION_COMPLETED.getMessage())
                     .build();
         }
-        if (transaction.getStatus() != PaymentTransactionStatus.PENDING) {
+        if (hasOtherCollectedPayment(transaction)
+                || transaction.getStatus() != PaymentTransactionStatus.PENDING) {
             throw new BusinessException(ErrorCode.PAYMENT_SESSION_STATUS_INVALID);
+        }
+        if (!transaction.getExpiresAt().isAfter(LocalDateTime.now())) {
+            throw new BusinessException(ErrorCode.BOOKING_EXPIRED);
         }
         ensurePromotionUsageAvailable(transaction);
 
@@ -294,38 +335,8 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
                 normalizedRole,
                 transaction.getAmount());
 
-        try {
-            bookingGrpcClient.confirmBookingPayment(
-                    transaction.getBookingId(),
-                    transaction.getAmount(),
-                    transaction.getPaymentMethod(),
-                    transaction.getProviderRef(),
-                    transaction.getOrderInvoiceNumber(),
-                    transaction.getLoyaltyPointsUsed(),
-                    transaction.getLoyaltyPointsEarned());
-        } catch (BusinessException ex) {
-            log.warn(
-                    "PAYMENT_COMPLETE_CONFIRM_BOOKING_FAILED transactionId={} bookingId={} requesterUserId={} requesterRole={} errorCode={}",
-                    transaction.getId(),
-                    transaction.getBookingId(),
-                    requesterUserId,
-                    normalizedRole,
-                    ex.getErrorCode().name());
-            transaction.setFailureReason("BOOKING_CONFIRM_FAILED:" + ex.getErrorCode().name());
-            paymentTransactionRepository.save(transaction);
-            throw ex;
-        }
-
-        enqueueLoyaltySync(transaction, "completeSession");
+        enqueuePaymentSucceeded(transaction, null);
         enqueuePaymentSettlement(transaction, "completeSession");
-
-        log.info(
-                "PAYMENT_COMPLETE_CONFIRMED transactionId={} bookingId={} requesterUserId={} requesterRole={} status={}",
-                transaction.getId(),
-                transaction.getBookingId(),
-                requesterUserId,
-                normalizedRole,
-                transaction.getStatus());
         return ActionMessageResponse.builder()
                 .message(SuccessMessage.PAYMENT_SESSION_COMPLETED.getMessage())
                 .build();
@@ -685,8 +696,13 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
 
         // Tìm transaction nội bộ dựa trên orderId MoMo trả về.
         // Nếu không có thì chỉ ghi nhận và bỏ qua, tránh làm lỗi webhook phía MoMo.
-        PaymentTransaction transaction = paymentTransactionRepository.findByOrderInvoiceNumber(request.orderId())
+        UUID bookingId = paymentTransactionRepository.findBookingIdByOrderInvoiceNumber(request.orderId())
                 .orElse(null);
+        if (bookingId != null) {
+            paymentTransactionRepository.lockCheckout(bookingId);
+        }
+        PaymentTransaction transaction = bookingId == null ? null
+                : paymentTransactionRepository.findLockedByOrderInvoiceNumber(request.orderId()).orElse(null);
         if (transaction == null) {
             log.info(
                     "{}_TX_NOT_FOUND orderId={} requestId={} resultCode={} transId={}",
@@ -715,12 +731,13 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
             return new WebhookProcessingResult(HttpStatus.NO_CONTENT, Map.of(
                     "success", true,
                     "ignored", true,
+                    "paid", transaction.getStatus() == PaymentTransactionStatus.PAID,
                     "message", "Duplicate webhook ignored"));
         }
 
         // Nếu transaction đã hết hạn thì không được xác nhận thanh toán nữa.
         // Tuy vậy vẫn lưu metadata webhook cuối cùng để dễ audit.
-        if (transaction.getStatus() == PaymentTransactionStatus.EXPIRED) {
+        if (transaction.getStatus() == PaymentTransactionStatus.EXPIRED && !isSuccessfulMomoResult(request)) {
             log.info(
                     "{}_TX_ALREADY_EXPIRED orderId={} requestId={} transactionId={}",
                     logPrefix,
@@ -791,13 +808,12 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
         // Nếu transaction đã PAID từ lần xử lý trước,
         // không confirm booking thêm lần nữa nhưng vẫn đẩy đồng bộ hậu xử lý nếu cần.
         if (transaction.getStatus() == PaymentTransactionStatus.PAID) {
-            enqueueLoyaltySync(transaction, "webhook:alreadyPaid");
-            enqueuePaymentSettlement(transaction, "webhook:alreadyPaid");
             markWebhookMeta(transaction, webhookEventKey);
             paymentTransactionRepository.save(transaction);
             return new WebhookProcessingResult(HttpStatus.NO_CONTENT, Map.of(
                     "success", true,
                     "ignored", true,
+                    "paid", true,
                     "message", "Transaction already processed"));
         }
         // Nếu giao dịch đang/đã refund thì cũng không nên xử lý như một lần thanh toán mới.
@@ -835,34 +851,22 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
                     "message", "Amount mismatch"));
         }
 
-        // Dù MoMo báo thành công nhưng nếu phiên thanh toán đã quá hạn thì vẫn từ chối confirm.
-        // Điều này giúp đồng bộ với vòng đời giữ ghế/giữ booking của hệ thống.
-        if (transaction.getExpiresAt() != null && !transaction.getExpiresAt().isAfter(LocalDateTime.now())) {
-            log.info(
-                    "{}_EXPIRED_BEFORE_CONFIRM orderId={} requestId={} transactionId={} expiresAt={}",
-                    logPrefix,
-                    safeWebhookPart(request.orderId()),
-                    safeWebhookPart(request.requestId()),
-                    transaction.getId(),
-                    transaction.getExpiresAt());
-            transaction.setStatus(PaymentTransactionStatus.EXPIRED);
-            transaction.setExpiredAt(LocalDateTime.now());
-            markWebhookMeta(transaction, webhookEventKey);
-            paymentTransactionRepository.save(transaction);
-            return new WebhookProcessingResult(HttpStatus.NO_CONTENT, Map.of(
-                    "success", true,
-                    "ignored", true,
-                    "message", "Payment session expired"));
+        // MoMo has collected the funds. Record payment even when the seat hold or promotion can no
+        // longer be honored, and give booking a durable reason to stop issuing a ticket.
+        boolean duplicatePayment = hasOtherCollectedPayment(transaction);
+        String confirmationError = null;
+        if (!duplicatePayment) {
+            try {
+                ensurePromotionUsageAvailable(transaction);
+            } catch (BusinessException ex) {
+                confirmationError = ex.getErrorCode().name();
+            }
         }
-        // Kiểm tra lại promotion trước khi chốt PAID để tránh trường hợp mã đã hết lượt dùng
-        // trong lúc người dùng đang đứng ở trang thanh toán.
-        ensurePromotionUsageAvailable(transaction);
 
-        // Đánh dấu giao dịch đã thanh toán thành công trong payment-service.
         transaction.setStatus(PaymentTransactionStatus.PAID);
         transaction.setPaidAt(parseTransactionDate(request));
         transaction.setProviderRef(extractProviderRef(request));
-        transaction.setFailureReason(null);
+        transaction.setFailureReason(duplicatePayment ? "DUPLICATE_BOOKING_PAYMENT" : null);
         markWebhookMeta(transaction, webhookEventKey);
         paymentTransactionRepository.save(transaction);
         log.info(
@@ -874,52 +878,17 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
                 transaction.getBookingId(),
                 transaction.getAmount());
 
-        try {
-            // Sau khi payment thành công, gọi sang booking-service để chốt booking sang trạng thái đã thanh toán.
-            bookingGrpcClient.confirmBookingPayment(
-                    transaction.getBookingId(),
-                    transaction.getAmount(),
-                    transaction.getPaymentMethod(),
-                    transaction.getProviderRef(),
-                    transaction.getOrderInvoiceNumber(),
-                    transaction.getLoyaltyPointsUsed(),
-                    transaction.getLoyaltyPointsEarned());
-        } catch (BusinessException ex) {
-            // Tiền đã ghi nhận thành công nhưng booking confirm bị lỗi:
-            // không rollback trạng thái PAID để tránh mất dấu thanh toán,
-            // thay vào đó lưu lỗi để hệ thống/backoffice xử lý tiếp.
-            log.warn(
-                    "{}_CONFIRM_BOOKING_FAILED orderId={} requestId={} transactionId={} bookingId={} errorCode={}",
-                    logPrefix,
-                    safeWebhookPart(request.orderId()),
-                    safeWebhookPart(request.requestId()),
-                    transaction.getId(),
-                    transaction.getBookingId(),
-                    ex.getErrorCode().name());
-            transaction.setFailureReason("BOOKING_CONFIRM_FAILED:" + ex.getErrorCode().name());
-            paymentTransactionRepository.save(transaction);
-            return new WebhookProcessingResult(HttpStatus.NO_CONTENT, Map.of(
-                    "success", true,
-                    "message", "Payment recorded but booking confirmation failed",
-                    "booking_error", ex.getErrorCode().name()));
+        if (duplicatePayment) {
+            log.warn("Duplicate collected payment requires reconciliation bookingId={} transactionId={}",
+                    transaction.getBookingId(), transaction.getId());
+        } else {
+            enqueuePaymentSucceeded(transaction, confirmationError);
+            enqueuePaymentSettlement(transaction, "webhook");
         }
-
-        // Đẩy các tác vụ hậu xử lý theo kiểu outbox:
-        // đồng bộ loyalty và ghi nhận settlement mà không làm chậm callback chính.
-        enqueueLoyaltySync(transaction, "webhook");
-        enqueuePaymentSettlement(transaction, "webhook");
-
-        log.info(
-                "{}_CONFIRMED orderId={} requestId={} transactionId={} bookingId={} status={}",
-                logPrefix,
-                safeWebhookPart(request.orderId()),
-                safeWebhookPart(request.requestId()),
-                transaction.getId(),
-                transaction.getBookingId(),
-                transaction.getStatus());
         return new WebhookProcessingResult(HttpStatus.NO_CONTENT, Map.of(
                 "success", true,
-                "message", "Payment confirmed"));
+                "paid", true,
+                "message", "Payment recorded"));
     }
 
     private void ensureBookable(BookingGrpcClient.BookingPaymentContext bookingContext) {
@@ -1197,12 +1166,21 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
         transaction.setLoyaltyPointsEarned(calculateEarnedLoyaltyPoints(payableAmount, user));
     }
 
-    private void enqueueLoyaltySync(PaymentTransaction transaction, String source) {
-        if (transaction == null) {
-            return;
-        }
+    private boolean hasOtherCollectedPayment(PaymentTransaction transaction) {
+        return paymentTransactionRepository.existsByBookingIdAndIdNotAndStatusIn(
+                transaction.getBookingId(), transaction.getId(),
+                EnumSet.of(PaymentTransactionStatus.PAID, PaymentTransactionStatus.REFUND_PENDING,
+                        PaymentTransactionStatus.REFUNDED));
+    }
 
-        paymentLoyaltyOutboxService.enqueueIfNeeded(transaction, source);
+    private void enqueuePaymentSucceeded(PaymentTransaction transaction, String confirmationError) {
+        var event = new PaymentSucceededEvent(
+                transaction.getId(), transaction.getBookingId(), transaction.getShowtimeId(),
+                normalizeAmount(transaction.getAmount()),
+                normalizeLongValue(transaction.getLoyaltyPointsUsed()),
+                normalizeLongValue(transaction.getLoyaltyPointsEarned()),
+                transaction.getPaidAt(), confirmationError);
+        paymentSucceededOutboxRepository.save(new PaymentSucceededOutboxEntry(event, Instant.now()));
     }
 
     private void enqueuePaymentSettlement(PaymentTransaction transaction, String source) {

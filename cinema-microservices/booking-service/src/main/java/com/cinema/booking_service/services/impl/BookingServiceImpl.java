@@ -164,6 +164,7 @@ public class BookingServiceImpl implements BookingService {
         FilmGrpcClient.FilmSnapshot film = filmGrpcClient.getFilmById(showtime.getFilmId());
         Map<String, SeatGrpcClient.SeatSnapshot> canonicalSeatSnapshotByCode =
                 validateAndResolveSeatSnapshots(showtime.getHallId(), seatItems, normalizedSeatCodes);
+        bookingRepository.lockShowtimeSeatAllocation(request.getShowtimeId());
         if (bookingSeatItemRepository.existsLockedSeatCodes(
                 request.getShowtimeId(),
                 normalizedSeatCodes,
@@ -536,7 +537,8 @@ public class BookingServiceImpl implements BookingService {
         validateCustomerRole(httpRequest);
         UUID userId = resolveUserId(httpRequest);
 
-        Booking booking = getActiveBookingOrThrow(id);
+        Booking booking = bookingRepository.findLockedByIdAndIsDeletedFalse(id)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         if (!userId.equals(booking.getUserId())) {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }

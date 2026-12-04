@@ -1,6 +1,10 @@
 package com.cinema.booking_service.grpc;
 
 import com.cinema.booking_service.entity.Booking;
+import com.cinema.booking_service.messaging.BookingOutboxEntry;
+import com.cinema.booking_service.messaging.BookingOutboxRepository;
+import com.cinema.messaging.BookingEventJson;
+import org.springframework.test.util.ReflectionTestUtils;
 import com.cinema.booking_service.enums.BookingStatus;
 import com.cinema.booking_service.enums.PaymentStatus;
 import com.cinema.booking_service.repository.BookingRepository;
@@ -53,8 +57,38 @@ class BookingInternalGrpcServiceTest {
     @Mock
     private SeatLockService seatLockService;
 
+    @Mock
+    private BookingOutboxRepository outboxRepository;
+
     @InjectMocks
     private BookingInternalGrpcService grpcService;
+
+    @Test
+    void repeatedConfirmationWritesOneOutboxEvent() {
+        ReflectionTestUtils.setField(grpcService, "bookingEventsEnabled", true);
+        UUID bookingId = UUID.randomUUID();
+        UUID transactionId = UUID.randomUUID();
+        Booking booking = buildBooking(bookingId);
+        when(bookingRepository.findLockedByIdAndIsDeletedFalse(bookingId)).thenReturn(Optional.of(booking));
+
+        ConfirmBookingPaymentRequest request = ConfirmBookingPaymentRequest.newBuilder()
+                .setBookingId(bookingId.toString())
+                .setPaymentTransactionId(transactionId.toString())
+                .setTransactionAmount("300000")
+                .build();
+        var first = new CapturingObserver<ConfirmBookingPaymentReply>();
+        var repeated = new CapturingObserver<ConfirmBookingPaymentReply>();
+        grpcService.confirmBookingPayment(request, first);
+        grpcService.confirmBookingPayment(request, repeated);
+
+        assertTrue(first.value.getSuccess());
+        assertTrue(repeated.value.getSuccess());
+        var outbox = ArgumentCaptor.forClass(BookingOutboxEntry.class);
+        verify(outboxRepository).saveAndFlush(outbox.capture());
+        var event = BookingEventJson.decode(outbox.getValue().getPayload());
+        assertEquals(transactionId, event.paymentTransactionId());
+        assertEquals(bookingId, event.bookingId());
+    }
 
     @Test
     void confirmBookingPayment_shouldUsePayableAmountWhenPromotionApplied() {
@@ -159,7 +193,7 @@ class BookingInternalGrpcServiceTest {
                         .setPromotionCode("SALE10")
                         .setPromotionName("Sale 10%")
                         .setPromotionDiscountAmount("30000")
-                        .setPayableAmount("270000")
+                        .setPayableAmount("268000")
                         .setLoyaltyPointsUsed(2000L)
                         .setLoyaltyPointsEarned(120L)
                         .build(),
@@ -171,7 +205,7 @@ class BookingInternalGrpcServiceTest {
         assertEquals("SALE10", booking.getPromotionCode());
         assertEquals("Sale 10%", booking.getPromotionName());
         assertEquals(0, booking.getPromotionDiscountAmount().compareTo(BigDecimal.valueOf(30000)));
-        assertEquals(0, booking.getPayableAmount().compareTo(BigDecimal.valueOf(270000)));
+        assertEquals(0, booking.getPayableAmount().compareTo(BigDecimal.valueOf(268000)));
         assertEquals(2000L, booking.getLoyaltyPointsUsed());
         assertEquals(120L, booking.getLoyaltyPointsEarned());
         verify(bookingRepository).save(booking);

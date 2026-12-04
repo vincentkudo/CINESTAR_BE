@@ -18,6 +18,8 @@ public interface BookingMapper {
     @Mapping(target = "showtimeEndDateTime", ignore = true)
     @Mapping(target = "paymentStatus", ignore = true)
     @Mapping(target = "bookingStatus", ignore = true)
+    @Mapping(target = "confirmedPaymentTransactionId", ignore = true)
+    @Mapping(target = "ticketConfirmationFailure", ignore = true)
     @Mapping(target = "ticketSubtotal", ignore = true)
     @Mapping(target = "productSubtotal", ignore = true)
     @Mapping(target = "finalAmount", ignore = true)

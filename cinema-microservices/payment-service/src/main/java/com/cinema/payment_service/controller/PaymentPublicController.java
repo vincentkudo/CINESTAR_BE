@@ -26,8 +26,10 @@ public class PaymentPublicController {
   @GetMapping(value = {"/payment/result", "/result"}, produces = MediaType.TEXT_HTML_VALUE)
   public ResponseEntity<String> paymentResult(@RequestParam Map<String, String> queryParams) {
     MomoIpnRequest callback = MomoIpnRequest.fromQueryParams(queryParams);
+    boolean paid = false;
     try {
-      paymentSessionService.handleMomoReturn(callback);
+      var result = paymentSessionService.handleMomoReturn(callback);
+      paid = Boolean.TRUE.equals(result.body().get("paid"));
     } catch (Exception ex) {
       log.error(
           "MOMO_RETURN_PROCESSING_FAILED orderId={} requestId={} error={}",
@@ -45,8 +47,7 @@ public class PaymentPublicController {
         callback.requestId() == null ? "" : callback.requestId(),
         resultCode,
         transId);
-    boolean success = "0".equals(resultCode) || "9000".equals(resultCode);
-    String message = success ? "Payment completed." : "Payment not completed.";
+    String message = paid ? "Thanh toán thành công. Đang xác nhận vé." : "Đang kiểm tra kết quả thanh toán.";
     String html = """
         <!doctype html>
         <html lang="en">

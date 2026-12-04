@@ -66,7 +66,8 @@ public class BookingGrpcClient {
                                                             String providerRef,
                                                             String orderInvoiceNumber,
                                                             Long loyaltyPointsUsed,
-                                                            Long loyaltyPointsEarned) {
+                                                            Long loyaltyPointsEarned,
+                                                            UUID paymentTransactionId) {
         try {
             ConfirmBookingPaymentReply reply = bookingBlockingStub.confirmBookingPayment(
                     ConfirmBookingPaymentRequest.newBuilder()
@@ -77,6 +78,7 @@ public class BookingGrpcClient {
                             .setOrderInvoiceNumber(orderInvoiceNumber == null ? "" : orderInvoiceNumber)
                             .setLoyaltyPointsUsed(normalizePoints(loyaltyPointsUsed))
                             .setLoyaltyPointsEarned(normalizePoints(loyaltyPointsEarned))
+                            .setPaymentTransactionId(paymentTransactionId.toString())
                             .build());
 
             if (!reply.getSuccess()) {

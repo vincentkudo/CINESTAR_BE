@@ -3,7 +3,6 @@ package com.cinema.booking_service.repository;
 import com.cinema.booking_service.entity.Booking;
 import com.cinema.booking_service.enums.BookingStatus;
 import com.cinema.booking_service.enums.PaymentStatus;
-import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -20,8 +19,12 @@ import jakarta.persistence.LockModeType;
 public interface BookingRepository extends JpaRepository<Booking, UUID> {
     Optional<Booking> findByIdAndIsDeletedFalse(UUID id);
 
+    @Query(value = """
+            select 1 from pg_advisory_xact_lock(hashtextextended(cast(:showtimeId as text), 0))
+            """, nativeQuery = true)
+    int lockShowtimeSeatAllocation(@Param("showtimeId") UUID showtimeId);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @EntityGraph(attributePaths = "seatItems")
     @Query("""
             SELECT b
             FROM Booking b
@@ -50,9 +53,8 @@ public interface BookingRepository extends JpaRepository<Booking, UUID> {
             Pageable pageable);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @EntityGraph(attributePaths = "seatItems")
     @Query("""
-            SELECT DISTINCT b
+            SELECT b
             FROM Booking b
             WHERE b.isDeleted = false
               AND b.bookingStatus IN :statuses

@@ -60,6 +60,9 @@ public class PaymentTransaction {
     @Column(name = "order_invoice_number", nullable = false, unique = true, length = 120)
     private String orderInvoiceNumber;
 
+    @Column(name = "checkout_request_fingerprint", length = 160)
+    private String checkoutRequestFingerprint;
+
     @Column(name = "provider_ref", length = 120)
     private String providerRef;
 

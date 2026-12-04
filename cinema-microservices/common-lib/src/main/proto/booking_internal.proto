@@ -113,6 +113,7 @@ message ConfirmBookingPaymentRequest {
   string transaction_amount = 5;
   int64 loyalty_points_used = 6;
   int64 loyalty_points_earned = 7;
+  string payment_transaction_id = 8;
 }
 
 message ConfirmBookingPaymentReply {

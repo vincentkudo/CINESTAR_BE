@@ -1,4 +1,18 @@
 spring:
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:19092}
+    consumer:
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+    listener:
+      ack-mode: record
+    producer:
+      acks: all
+      properties:
+        "[enable.idempotence]": true
+        "[max.block.ms]": 5000
+        "[request.timeout.ms]": 5000
+        "[delivery.timeout.ms]": 8000
   config:
     import: optional:file:src/main/resources/.env[.properties]
   application:
@@ -69,3 +83,7 @@ server:
 booking:
   seat-lock-minutes: ${BOOKING_SEAT_LOCK_MINUTES:5}
   expiration-scheduler-delay-ms: ${BOOKING_EXPIRATION_SCHEDULER_DELAY_MS:1800000}
+
+cinema:
+  booking-events:
+    enabled: ${CINEMA_BOOKING_EVENTS_ENABLED:false}

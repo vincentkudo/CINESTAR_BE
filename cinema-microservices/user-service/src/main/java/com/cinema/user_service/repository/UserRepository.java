@@ -1,6 +1,8 @@
 package com.cinema.user_service.repository;
 
 import com.cinema.Enum.UserEnum;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Lock;
 import com.cinema.user_service.entity.User;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -15,6 +17,10 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface UserRepository extends JpaRepository<User, UUID>, UserSearchRepository {
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select u from User u where u.id = :id and u.isDeleted = false")
+    Optional<User> findLockedByIdAndIsDeletedFalse(UUID id);
+
     boolean existsByEmail(String email);
 
     boolean existsByPhone(String phone);

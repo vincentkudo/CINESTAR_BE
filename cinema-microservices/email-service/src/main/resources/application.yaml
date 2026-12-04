@@ -1,6 +1,28 @@
 spring:
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:19092}
+    consumer:
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+    listener:
+      ack-mode: record
+    producer:
+      acks: all
+      properties:
+        "[enable.idempotence]": true
+        "[max.block.ms]": 5000
+        "[request.timeout.ms]": 5000
+        "[delivery.timeout.ms]": 8000
   application:
     name: email_service
+  datasource:
+    url: ${CINEMA_BOOKING_EVENTS_EMAIL_DB_URL:jdbc:postgresql://localhost:5433/postgres}
+    username: ${CINEMA_BOOKING_EVENTS_EMAIL_DB_USER:postgres}
+    password: ${CINEMA_BOOKING_EVENTS_EMAIL_DB_PASSWORD:}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: ${JPA_DDL_AUTO:update}
   mail:
     host: ${MAIL_HOST}
     port: ${MAIL_PORT}
@@ -31,3 +53,7 @@ server:
   port: ${SERVER_PORT:8093}
   http2:
     enabled: true
+
+cinema:
+  booking-events:
+    enabled: ${CINEMA_BOOKING_EVENTS_ENABLED:false}

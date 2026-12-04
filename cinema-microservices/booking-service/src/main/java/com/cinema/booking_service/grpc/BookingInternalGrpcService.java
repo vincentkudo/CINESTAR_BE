@@ -1,6 +1,15 @@
 package com.cinema.booking_service.grpc;
 
 import com.cinema.booking_service.enums.BookingStatus;
+import com.cinema.booking_service.messaging.BookingOutboxEntry;
+import com.cinema.booking_service.messaging.BookingOutboxRepository;
+import com.cinema.messaging.BookingConfirmedEvent;
+import com.cinema.messaging.PaymentSucceededEvent;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.transaction.interceptor.TransactionAspectSupport;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import java.time.Instant;
 import com.cinema.booking_service.enums.PaymentStatus;
 import com.cinema.booking_service.repository.BookingRepository;
 import com.cinema.booking_service.repository.BookingSeatItemRepository;
@@ -52,6 +61,10 @@ public class BookingInternalGrpcService extends BookingInternalServiceGrpc.Booki
     private final BookingRepository bookingRepository;
     private final BookingSeatItemRepository bookingSeatItemRepository;
     private final SeatLockService seatLockService;
+    private final BookingOutboxRepository bookingOutboxRepository;
+
+    @Value("${cinema.booking-events.enabled:false}")
+    private boolean bookingEventsEnabled;
 
     @Override
     public void getBookingPaymentContext(GetBookingPaymentContextRequest request,
@@ -142,14 +155,10 @@ public class BookingInternalGrpcService extends BookingInternalServiceGrpc.Booki
             Booking booking = bookingRepository.findLockedByIdAndIsDeletedFalse(bookingId)
                     .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
 
-            if (booking.getBookingStatus() == BookingStatus.EXPIRED) {
-                throw new BusinessException(ErrorCode.BOOKING_EXPIRED);
-            }
-            if (booking.getBookingStatus() == BookingStatus.CANCELLED) {
-                throw new BusinessException(ErrorCode.BAD_REQUEST);
-            }
-            if (booking.getBookingStatus() == BookingStatus.CONFIRMED
-                    && booking.getPaymentStatus() == PaymentStatus.PAID) {
+            UUID paymentId = request.getPaymentTransactionId().isBlank()
+                    ? null : UUID.fromString(request.getPaymentTransactionId());
+            if (isPaidBooking(booking)) {
+                verifySamePayment(booking, paymentId);
                 responseObserver.onNext(ConfirmBookingPaymentReply.newBuilder()
                         .setSuccess(true)
                         .setMessage("Booking payment already confirmed")
@@ -158,29 +167,41 @@ public class BookingInternalGrpcService extends BookingInternalServiceGrpc.Booki
                 responseObserver.onCompleted();
                 return;
             }
-            if (booking.getReservedUntil() == null || !booking.getReservedUntil().isAfter(LocalDateTime.now())) {
-                throw new BusinessException(ErrorCode.BOOKING_EXPIRED);
+            ErrorCode error = validateConfirmation(booking, transactionAmount);
+            if (error != null) {
+                throw new BusinessException(error);
             }
-
-            BigDecimal expectedAmount = resolvePayableAmount(booking);
-            BigDecimal normalizedTransactionAmount = transactionAmount.setScale(0, RoundingMode.HALF_UP);
-            if (expectedAmount.compareTo(normalizedTransactionAmount) != 0) {
-                throw new BusinessException(ErrorCode.BAD_REQUEST);
-            }
-
-            booking.setPaymentStatus(PaymentStatus.PAID);
-            booking.setBookingStatus(BookingStatus.CONFIRMED);
-            booking.setLoyaltyPointsUsed(normalizePoints(request.getLoyaltyPointsUsed()));
-            booking.setLoyaltyPointsEarned(normalizePoints(request.getLoyaltyPointsEarned()));
-            bookingRepository.save(booking);
-            seatLockService.releaseSeats(booking.getShowtimeId(), extractSeatCodes(booking.getSeatItems()));
-
-            responseObserver.onNext(ConfirmBookingPaymentReply.newBuilder()
+            confirmLockedBooking(booking, paymentId, transactionAmount,
+                    request.getLoyaltyPointsUsed(), request.getLoyaltyPointsEarned());
+            ConfirmBookingPaymentReply reply = ConfirmBookingPaymentReply.newBuilder()
                     .setSuccess(true)
                     .setMessage("Booking payment confirmed successfully")
                     .setBooking(toPaymentContextPayload(booking))
-                    .build());
-            responseObserver.onCompleted();
+                    .build();
+            List<String> seatCodes = extractSeatCodes(booking.getSeatItems());
+            Runnable respondAfterCommit = () -> {
+                try {
+                    seatLockService.releaseSeats(booking.getShowtimeId(), seatCodes);
+                } catch (RuntimeException e) {
+                    log.warn("Seat cache release failed after booking commit bookingId={}", bookingId, e);
+                }
+                responseObserver.onNext(reply);
+                responseObserver.onCompleted();
+            };
+            if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCompletion(int status) {
+                        if (status == STATUS_COMMITTED) {
+                            respondAfterCommit.run();
+                        } else {
+                            replyWithConfirmationError(responseObserver, ErrorCode.INTERNAL_ERROR);
+                        }
+                    }
+                });
+            } else {
+                respondAfterCommit.run();
+            }
         } catch (BusinessException ex) {
             responseObserver.onNext(ConfirmBookingPaymentReply.newBuilder()
                     .setSuccess(false)
@@ -189,14 +210,99 @@ public class BookingInternalGrpcService extends BookingInternalServiceGrpc.Booki
                     .build());
             responseObserver.onCompleted();
         } catch (Exception ex) {
+            if (TransactionSynchronizationManager.isActualTransactionActive()) {
+                TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            }
             log.error("Unexpected gRPC error while confirming booking payment", ex);
-            responseObserver.onNext(ConfirmBookingPaymentReply.newBuilder()
-                    .setSuccess(false)
-                    .setErrorKey(ErrorCode.INTERNAL_ERROR.name())
-                    .setMessage(ErrorCode.INTERNAL_ERROR.getMessage())
-                    .build());
-            responseObserver.onCompleted();
+            replyWithConfirmationError(responseObserver, ErrorCode.INTERNAL_ERROR);
         }
+    }
+
+    @Transactional
+    public void confirmFromPayment(PaymentSucceededEvent event) {
+        bookingRepository.lockShowtimeSeatAllocation(event.showtimeId());
+        Booking booking = bookingRepository.findLockedByIdAndIsDeletedFalse(event.bookingId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        if (!event.showtimeId().equals(booking.getShowtimeId())) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST);
+        }
+        if (isPaidBooking(booking)) {
+            verifySamePayment(booking, event.paymentTransactionId());
+            return;
+        }
+
+        ErrorCode error = validateConfirmation(booking, event.paidAmount());
+        String reason = event.confirmationError() != null ? event.confirmationError()
+                : error == null ? null : error.name();
+        if (reason != null) {
+            booking.setTicketConfirmationFailure(reason);
+            if (error == ErrorCode.BOOKING_EXPIRED) {
+                booking.setBookingStatus(BookingStatus.EXPIRED);
+            }
+            log.warn("Payment received but ticket requires reconciliation bookingId={} transactionId={} reason={}",
+                    booking.getId(), event.paymentTransactionId(), reason);
+            return;
+        }
+
+        confirmLockedBooking(booking, event.paymentTransactionId(), event.paidAmount(),
+                event.loyaltyPointsUsed(), event.loyaltyPointsEarned());
+        // The Redis reservation keys expire on their existing TTL. The DB marks the seats sold.
+    }
+
+    private boolean isPaidBooking(Booking booking) {
+        return booking.getBookingStatus() == BookingStatus.CONFIRMED
+                && booking.getPaymentStatus() == PaymentStatus.PAID;
+    }
+
+    private void verifySamePayment(Booking booking, UUID paymentId) {
+        UUID confirmedPaymentId = booking.getConfirmedPaymentTransactionId();
+        if (confirmedPaymentId != null && !confirmedPaymentId.equals(paymentId)) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST);
+        }
+    }
+
+    private ErrorCode validateConfirmation(Booking booking, BigDecimal transactionAmount) {
+        if (booking.getBookingStatus() == BookingStatus.CANCELLED) {
+            return ErrorCode.BAD_REQUEST;
+        }
+        if (booking.getBookingStatus() == BookingStatus.EXPIRED || booking.getReservedUntil() == null
+                || !booking.getReservedUntil().isAfter(LocalDateTime.now())) {
+            return ErrorCode.BOOKING_EXPIRED;
+        }
+        if (resolvePayableAmount(booking).compareTo(transactionAmount.setScale(0, RoundingMode.HALF_UP)) != 0) {
+            return ErrorCode.BAD_REQUEST;
+        }
+        return null;
+    }
+
+    private void confirmLockedBooking(Booking booking, UUID paymentId, BigDecimal transactionAmount,
+                                      long pointsUsed, long pointsEarned) {
+        booking.setPaymentStatus(PaymentStatus.PAID);
+        booking.setBookingStatus(BookingStatus.CONFIRMED);
+        booking.setConfirmedPaymentTransactionId(paymentId);
+        booking.setTicketConfirmationFailure(null);
+        booking.setLoyaltyPointsUsed(normalizePoints(pointsUsed));
+        booking.setLoyaltyPointsEarned(normalizePoints(pointsEarned));
+        bookingRepository.save(booking);
+
+        if (paymentId != null || bookingEventsEnabled) {
+            String email = booking.getCustomerInfo() == null ? null : booking.getCustomerInfo().getEmail();
+            BookingConfirmedEvent event = new BookingConfirmedEvent(
+                    UUID.randomUUID(), booking.getId(), paymentId, booking.getUserId(),
+                    booking.getCinemaId(), booking.getShowtimeId(),
+                    transactionAmount.setScale(0, RoundingMode.HALF_UP),
+                    booking.getLoyaltyPointsUsed(), booking.getLoyaltyPointsEarned(), email, LocalDateTime.now());
+            bookingOutboxRepository.saveAndFlush(new BookingOutboxEntry(event, Instant.now()));
+        }
+    }
+
+    private void replyWithConfirmationError(StreamObserver<ConfirmBookingPaymentReply> observer, ErrorCode error) {
+        observer.onNext(ConfirmBookingPaymentReply.newBuilder()
+                .setSuccess(false)
+                .setErrorKey(error.name())
+                .setMessage(error.getMessage())
+                .build());
+        observer.onCompleted();
     }
 
     @Override

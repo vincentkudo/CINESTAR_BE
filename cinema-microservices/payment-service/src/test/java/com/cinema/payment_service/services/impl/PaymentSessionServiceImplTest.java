@@ -194,11 +194,22 @@ class PaymentSessionServiceImplTest {
 
         CreatePaymentSessionRequest request = new CreatePaymentSessionRequest();
         request.setBookingId(bookingId);
-
+        request.setIdempotencyKey(UUID.randomUUID());
+        String invoice = "PAY-" + bookingId + "-" + request.getIdempotencyKey();
         ActionMessageResponse response = paymentSessionService.createSession(request, userId, HeaderNames.ROLE_CUSTOMER);
-
         ArgumentCaptor<PaymentTransaction> transactionCaptor = ArgumentCaptor.forClass(PaymentTransaction.class);
         verify(paymentTransactionRepository).save(transactionCaptor.capture());
+        when(paymentTransactionRepository.findByOrderInvoiceNumber(invoice))
+                .thenReturn(Optional.of(transactionCaptor.getValue()));
+        ActionMessageResponse repeated = paymentSessionService.createSession(request, userId, HeaderNames.ROLE_CUSTOMER);
+        assertEquals(response.getMessage(), repeated.getMessage());
+        verify(momoPaymentGatewayClient).createCheckout(any(PaymentTransaction.class), any());
+
+        request.setLoyaltyPointsUsed(2000L);
+        BusinessException conflict = assertThrows(BusinessException.class,
+                () -> paymentSessionService.createSession(request, userId, HeaderNames.ROLE_CUSTOMER));
+        assertEquals(ErrorCode.BAD_REQUEST, conflict.getErrorCode());
+
         verify(paymentTransactionRepository).saveAndFlush(any(PaymentTransaction.class));
         InOrder inOrder = inOrder(paymentTransactionRepository, momoPaymentGatewayClient);
         inOrder.verify(paymentTransactionRepository).saveAndFlush(any(PaymentTransaction.class));
@@ -784,7 +795,7 @@ class PaymentSessionServiceImplTest {
                 null,
                 transaction.getOrderInvoiceNumber(),
                 0L,
-                180L);
+                180L, transaction.getId());
     }
 
     @Test
@@ -822,7 +833,7 @@ class PaymentSessionServiceImplTest {
                 null,
                 transaction.getOrderInvoiceNumber(),
                 20000L,
-                160L);
+                160L, transaction.getId());
         verify(paymentLoyaltyOutboxService).enqueueIfNeeded(transaction, "completeSession");
     }
 
@@ -853,7 +864,7 @@ class PaymentSessionServiceImplTest {
                 any(),
                 any(),
                 any(),
-                any())).thenThrow(new BusinessException(ErrorCode.BOOKING_EXPIRED));
+                any(), any())).thenThrow(new BusinessException(ErrorCode.BOOKING_EXPIRED));
 
         BusinessException exception = assertThrows(BusinessException.class,
                 () -> paymentSessionService.completeSession(bookingId, requesterId, HeaderNames.ROLE_STAFF));
@@ -868,7 +879,7 @@ class PaymentSessionServiceImplTest {
                 null,
                 transaction.getOrderInvoiceNumber(),
                 0L,
-                180L);
+                180L, transaction.getId());
     }
 
     @Test
@@ -927,7 +938,7 @@ class PaymentSessionServiceImplTest {
                 null,
                 transaction.getOrderInvoiceNumber(),
                 0L,
-                180L);
+                180L, transaction.getId());
     }
 
     @Test
@@ -1690,7 +1701,7 @@ class PaymentSessionServiceImplTest {
                 transaction.getProviderRef(),
                 transaction.getOrderInvoiceNumber(),
                 20000L,
-                180L);
+                180L, transaction.getId());
         verify(paymentLoyaltyOutboxService).enqueueIfNeeded(transaction, "webhook");
     }
 
@@ -1718,7 +1729,7 @@ class PaymentSessionServiceImplTest {
                 transaction.getProviderRef(),
                 transaction.getOrderInvoiceNumber(),
                 0L,
-                150L);
+                150L, transaction.getId());
     }
 
     @Test
@@ -1749,7 +1760,7 @@ class PaymentSessionServiceImplTest {
                 () -> paymentSessionService.completeSession(bookingId, userId, HeaderNames.ROLE_CUSTOMER));
 
         assertEquals(ErrorCode.BAD_REQUEST, exception.getErrorCode());
-        verify(bookingGrpcClient, never()).confirmBookingPayment(any(), any(), any(), any(), any(), any(), any());
+        verify(bookingGrpcClient, never()).confirmBookingPayment(any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -1777,7 +1788,7 @@ class PaymentSessionServiceImplTest {
                 () -> paymentSessionService.handleMomoReturn(request));
 
         assertEquals(ErrorCode.BAD_REQUEST, exception.getErrorCode());
-        verify(bookingGrpcClient, never()).confirmBookingPayment(any(), any(), any(), any(), any(), any(), any());
+        verify(bookingGrpcClient, never()).confirmBookingPayment(any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     private PaymentTransaction buildPendingTransaction(String orderId, BigDecimal amount) {

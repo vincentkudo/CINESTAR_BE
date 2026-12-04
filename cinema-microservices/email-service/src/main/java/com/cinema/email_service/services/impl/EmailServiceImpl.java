@@ -32,6 +32,11 @@ public class EmailServiceImpl implements EmailService {
     @Override
     @Async
     public void sendEmail(SendEmailRequest request) {
+        sendEmailAndWait(request);
+    }
+
+    @Override
+    public void sendEmailAndWait(SendEmailRequest request) {
         MimeMessage message = mailSender.createMimeMessage();
         try {
             MimeMessageHelper helper = new MimeMessageHelper(message, true);

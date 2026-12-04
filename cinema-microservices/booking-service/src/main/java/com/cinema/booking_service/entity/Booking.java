@@ -92,6 +92,12 @@ public class Booking {
     @Column(name = "promotion_discount_amount", precision = 12, scale = 2)
     private BigDecimal promotionDiscountAmount;
 
+    @Column(name = "confirmed_payment_transaction_id")
+    private UUID confirmedPaymentTransactionId;
+
+    @Column(name = "ticket_confirmation_failure", length = 80)
+    private String ticketConfirmationFailure;
+
     @Column(name = "loyalty_points_used")
     private Long loyaltyPointsUsed;
 

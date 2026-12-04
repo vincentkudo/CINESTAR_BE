@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.UUID;
@@ -63,7 +64,7 @@ public class PricingPolicyController extends BaseController {
         return ok(SuccessMessage.PRICING_POLICY_FETCHED, pricingPolicyService.getPricingPolicyById(id, httpRequest));
     }
 
-    @PostMapping("/search")
+    @RequestMapping(path = "/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<PageResponse<PricingPolicyResponse>>> searchPricingPolicies(
             @Valid @RequestBody PageRequest<PricingPolicyField> request,
             HttpServletRequest httpRequest) {

@@ -26,15 +26,15 @@ spring:
         format_sql: false
   grpc:
     client:
-      channels:
+      channel:
         user:
-          address: "${USER_GRPC_HOST:localhost}:${USER_GRPC_PORT:9191}"
+          target: "static://${USER_GRPC_HOST:localhost}:${USER_GRPC_PORT:9191}"
         hall:
-          address: "${HALL_GRPC_HOST:localhost}:${HALL_GRPC_PORT:9197}"
+          target: "static://${HALL_GRPC_HOST:localhost}:${HALL_GRPC_PORT:9197}"
         showtime:
-          address: "${SHOWTIME_GRPC_HOST:localhost}:${SHOWTIME_GRPC_PORT:9194}"
+          target: "static://${SHOWTIME_GRPC_HOST:localhost}:${SHOWTIME_GRPC_PORT:9194}"
         booking:
-          address: "${BOOKING_GRPC_HOST:localhost}:${BOOKING_GRPC_PORT:9195}"
+          target: "static://${BOOKING_GRPC_HOST:localhost}:${BOOKING_GRPC_PORT:9195}"
     server:
       port: ${GRPC_SERVER_PORT:9196}
 

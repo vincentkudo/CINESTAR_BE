@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.UUID;
@@ -66,7 +67,7 @@ public class ProductController extends BaseController {
         return ok(SuccessMessage.PRODUCT_FETCHED, response);
     }
 
-    @PostMapping("/me/search")
+    @RequestMapping(path = "/me/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<PageResponse<ProductResponse>>> getProductsByOperatorCinema(
             @Valid @RequestBody PageRequest<ProductField> request,
             HttpServletRequest httpRequest) {
@@ -74,7 +75,7 @@ public class ProductController extends BaseController {
         return ok(SuccessMessage.PRODUCTS_SEARCHED, response);
     }
 
-    @PostMapping("/cinemas/{cinemaId}/search")
+    @RequestMapping(path = "/cinemas/{cinemaId}/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<PageResponse<ProductResponse>>> getProductsByCinemaId(
             @PathVariable UUID cinemaId,
             @Valid @RequestBody PageRequest<ProductField> request) {

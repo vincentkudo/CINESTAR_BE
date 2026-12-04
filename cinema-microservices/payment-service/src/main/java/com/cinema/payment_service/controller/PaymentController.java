@@ -33,6 +33,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 import java.util.UUID;
@@ -82,7 +83,7 @@ public class PaymentController extends BaseController {
                 paymentSessionService.completeSession(bookingId, requesterUserId, requesterRole));
     }
 
-    @PostMapping("/me/sessions/search")
+    @RequestMapping(path = "/me/sessions/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<PageResponse<PaymentSessionResponse>>> searchMySessions(
             HttpServletRequest servletRequest,
             @Valid @RequestBody PageRequest<PaymentSessionField> request) {
@@ -109,7 +110,7 @@ public class PaymentController extends BaseController {
         return ok(SuccessMessage.PAYMENT_REFUND_COMPLETED, paymentSessionService.completeRefund(bookingId));
     }
 
-    @PostMapping("/revenues/cinemas/search")
+    @RequestMapping(path = "/revenues/cinemas/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<CinemaRevenueReportResponse>> getAllCinemaRevenueReport(
             HttpServletRequest servletRequest,
             @Valid @RequestBody CinemaRevenueReportRequest request) {
@@ -117,7 +118,7 @@ public class PaymentController extends BaseController {
         return ok(SuccessMessage.CINEMA_REVENUE_REPORT_FETCHED, paymentSessionService.getAllCinemaRevenueReport(request));
     }
 
-    @PostMapping("/revenues/cinemas/me/search")
+    @RequestMapping(path = "/revenues/cinemas/me/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<CinemaRevenueReportResponse>> getMyCinemaRevenueReport(
             HttpServletRequest servletRequest,
             @Valid @RequestBody CinemaRevenueReportRequest request) {
@@ -136,7 +137,7 @@ public class PaymentController extends BaseController {
         return ExcelExportUtils.buildDownloadResponse(file, "payment_revenue_report.xlsx");
     }
 
-    @PostMapping("/revenues/films/search")
+    @RequestMapping(path = "/revenues/films/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<FilmRevenueReportResponse>> searchFilmRevenueReport(
             HttpServletRequest servletRequest,
             @Valid @RequestBody FilmRevenueReportRequest request) {

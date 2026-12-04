@@ -59,21 +59,21 @@ spring:
     server:
       port: ${GRPC_SERVER_PORT:9195}
     client:
-      channels:
+      channel:
         cinema:
-          address: "${CINEMA_GRPC_HOST:localhost}:${CINEMA_GRPC_PORT:9196}"
+          target: "static://${CINEMA_GRPC_HOST:localhost}:${CINEMA_GRPC_PORT:9196}"
         hall:
-          address: "${HALL_GRPC_HOST:localhost}:${HALL_GRPC_PORT:9197}"
+          target: "static://${HALL_GRPC_HOST:localhost}:${HALL_GRPC_PORT:9197}"
         identity:
-          address: "${IDENTITY_GRPC_HOST:localhost}:${IDENTITY_GRPC_PORT:9190}"
+          target: "static://${IDENTITY_GRPC_HOST:localhost}:${IDENTITY_GRPC_PORT:9190}"
         film:
-          address: "${FILM_GRPC_HOST:localhost}:${FILM_GRPC_PORT:9192}"
+          target: "static://${FILM_GRPC_HOST:localhost}:${FILM_GRPC_PORT:9192}"
         showtime:
-          address: "${SHOWTIME_GRPC_HOST:localhost}:${SHOWTIME_GRPC_PORT:9194}"
+          target: "static://${SHOWTIME_GRPC_HOST:localhost}:${SHOWTIME_GRPC_PORT:9194}"
         seat:
-          address: "${SEAT_GRPC_HOST:localhost}:${SEAT_GRPC_PORT:9199}"
+          target: "static://${SEAT_GRPC_HOST:localhost}:${SEAT_GRPC_PORT:9199}"
         payment:
-          address: "${PAYMENT_GRPC_HOST:localhost}:${PAYMENT_GRPC_PORT:9198}"
+          target: "static://${PAYMENT_GRPC_HOST:localhost}:${PAYMENT_GRPC_PORT:9198}"
 
 server:
   port: ${SERVER_PORT:8095}

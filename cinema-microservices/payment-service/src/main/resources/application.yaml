@@ -30,15 +30,15 @@ spring:
     server:
       port: ${GRPC_SERVER_PORT:9198}
     client:
-      channels:
+      channel:
         user:
-          address: "${USER_GRPC_HOST:localhost}:${USER_GRPC_PORT:9191}"
+          target: "static://${USER_GRPC_HOST:localhost}:${USER_GRPC_PORT:9191}"
         booking:
-          address: "${BOOKING_GRPC_HOST:localhost}:${BOOKING_GRPC_PORT:9195}"
+          target: "static://${BOOKING_GRPC_HOST:localhost}:${BOOKING_GRPC_PORT:9195}"
         cinema:
-          address: "${CINEMA_GRPC_HOST:localhost}:${CINEMA_GRPC_PORT:9196}"
+          target: "static://${CINEMA_GRPC_HOST:localhost}:${CINEMA_GRPC_PORT:9196}"
         film:
-          address: "${FILM_GRPC_HOST:localhost}:${FILM_GRPC_PORT:9192}"
+          target: "static://${FILM_GRPC_HOST:localhost}:${FILM_GRPC_PORT:9192}"
   rabbitmq:
     host: ${SPRING_RABBITMQ_HOST:localhost}
     port: ${SPRING_RABBITMQ_PORT:5672}

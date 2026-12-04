@@ -595,6 +595,7 @@ services:
       - "9901:9901"
     volumes:
       - ./envoy/envoy.prod.yaml:/etc/envoy/envoy.yaml:ro
+      - ./envoy/film-query-cache.lua:/etc/envoy/film-query-cache.lua:ro
       - ./envoy/certs:/etc/envoy/certs:ro
     command:
       ["-c", "/etc/envoy/envoy.yaml", "--service-cluster", "cinema-gateway"]

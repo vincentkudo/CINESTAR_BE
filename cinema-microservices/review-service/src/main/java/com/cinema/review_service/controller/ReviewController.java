@@ -20,6 +20,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.UUID;
@@ -40,7 +41,7 @@ public class ReviewController extends BaseController {
         return created(SuccessMessage.CREATED, response);
     }
 
-    @PostMapping("/films/{filmId}/reviews/search")
+    @RequestMapping(path = "/films/{filmId}/reviews/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<CursorPageResponse<ReviewResponse>>> searchReviews(
             @PathVariable UUID filmId,
             @Valid @RequestBody ReviewCursorPageRequest request) {

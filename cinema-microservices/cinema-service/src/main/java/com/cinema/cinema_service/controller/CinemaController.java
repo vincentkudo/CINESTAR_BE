@@ -26,6 +26,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -52,7 +53,7 @@ public class CinemaController extends BaseController {
         return ok(SuccessMessage.CINEMA_FETCHED, response);
     }
 
-    @PostMapping("/search")
+    @RequestMapping(path = "/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<PageResponse<CinemaResponse>>> searchCinemas(
             @Valid @RequestBody PageRequest<CinemaField> request) {
         PageResponse<CinemaResponse> response = cinemaService.searchCinemas(request);
@@ -93,7 +94,7 @@ public class CinemaController extends BaseController {
         return ok(SuccessMessage.CINEMA_STAFFS_FETCHED, response);
     }
 
-    @PostMapping("/me/search")
+    @RequestMapping(path = "/me/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<PageResponse<CinemaResponse>>> searchMyManagedCinemas(
             @Valid @RequestBody PageRequest<CinemaField> request,
             HttpServletRequest httpRequest) {

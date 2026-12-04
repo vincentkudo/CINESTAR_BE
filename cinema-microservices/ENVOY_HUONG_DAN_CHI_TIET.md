@@ -218,11 +218,11 @@ docker logs api-gateway 2>&1 | Select-String " 401 "
 
 Ví dụ log:
 ```text
-"POST /api/films/search HTTP/1.1" 401 UAEX ...
+"QUERY /api/films/search HTTP/1.1" 401 UAEX ...
 ```
 
 Đọc như sau:
-- `POST /api/films/search`: request path.
+- `QUERY /api/films/search`: method và request path.
 - `401`: status trả về client.
 - `UAEX`: request bị từ chối bởi external auth (`ext_authz`).
 

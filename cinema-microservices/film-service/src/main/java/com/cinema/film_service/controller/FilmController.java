@@ -31,14 +31,14 @@ public class FilmController extends BaseController {
 
     private final FilmService filmService;
 
-    @PostMapping("/search")
+    @RequestMapping(path = "/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<CursorPageResponse<FilmResponse>>> searchFilms(
             @Valid @RequestBody FilmCursorPageRequest request) {
         CursorPageResponse<FilmResponse> response = filmService.searchFilms(request);
         return ok(SuccessMessage.FILMS_SEARCHED, response);
     }
 
-    @PostMapping("/customer/search")
+    @RequestMapping(path = "/customer/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<CursorPageResponse<FilmResponse>>> searchCustomerFilms(
         @Valid @RequestBody FilmCursorPageRequest request,
         HttpServletRequest httpRequest) {
@@ -46,7 +46,7 @@ public class FilmController extends BaseController {
         return ok(SuccessMessage.FILMS_SEARCHED, response);
     }
 
-    @PostMapping("/directors/search")
+    @RequestMapping(path = "/directors/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<PageResponse<String>>> searchDirectors(
             @Valid @RequestBody PageRequest<FilmField> request) {
         PageResponse<String> response = filmService.searchDirectors(request);

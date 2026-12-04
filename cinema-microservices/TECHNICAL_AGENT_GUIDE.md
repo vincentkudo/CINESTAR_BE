@@ -953,8 +953,8 @@ Nhận job gửi mail bất đồng bộ từ **RabbitMQ** để giảm tải re
 
 | Method | Endpoint | Auth | Mô tả |
 |---|---|---|---|
-| `POST` | `/api/films/search` | ❌ Public | Tìm kiếm danh mục phim kết hợp Cursor Pagination + Filters. |
-| `POST` | `/api/films/customer/search` | ✅ CUSTOMER / STAFF / MANAGER / ADMIN | Tìm phim theo scope: customer xem phim active chung, staff/manager xem phim active trong cinema được gán, admin xem active film toàn hệ thống. |
+| `QUERY` | `/api/films/search` | ❌ Public | Tìm kiếm danh mục phim kết hợp Cursor Pagination + Filters. |
+| `QUERY` | `/api/films/customer/search` | ✅ CUSTOMER / STAFF / MANAGER / ADMIN | Tìm phim theo scope: customer xem phim active chung, staff/manager xem phim active trong cinema được gán, admin xem active film toàn hệ thống. |
 | `GET` | `/api/films/{id}` | ❌ Public | Lấy nguyên mẫu thông tin phim chi tiết (có đánh Cache Redis). |
 | `POST` | `/api/films` | ✅ ADMIN | Đăng tải thông tin Phim mới. |
 | `PUT` | `/api/films/{id}` | ✅ ADMIN | Chỉnh sửa cập nhật nội dung Phim. |
@@ -964,7 +964,7 @@ Nhận job gửi mail bất đồng bộ từ **RabbitMQ** để giảm tải re
 
 | Method | Endpoint | Auth | Mô tả |
 |---|---|---|---|
-| `POST` | `/api/showtimes/search` | ❌ Public | Lấy danh sách suất chiếu theo `PageRequest`, trả full thông tin `film`, `hall` (kèm `cinemaName`), `pricingPolicy` và thêm `totalSeatCapacity`, `occupiedSeats`, `availableSeats` để FE render trạng thái chỗ trống. |
+| `QUERY` | `/api/showtimes/search` | ❌ Public | Lấy danh sách suất chiếu theo `PageRequest`, trả full thông tin `film`, `hall` (kèm `cinemaName`), `pricingPolicy` và thêm `totalSeatCapacity`, `occupiedSeats`, `availableSeats` để FE render trạng thái chỗ trống. |
 | `POST` | `/api/showtimes` | ✅ MGMT | Tạo lịch chiếu hàng loạt theo khung giờ và gắn `pricingPolicyId` cho toàn bộ batch. |
 | `PUT` | `/api/showtimes/{id}` | ✅ MGMT | Cập nhật chi tiết một showtime gồm thời gian, trạng thái và `pricingPolicyId`. |
 | `PATCH` | `/api/showtimes/{id}` | ✅ MGMT | Tinh chỉnh nhanh trạng thái showtime. |
@@ -989,7 +989,7 @@ Nhận job gửi mail bất đồng bộ từ **RabbitMQ** để giảm tải re
 | `POST` | `/api/payments/sessions` | ✅ Authenticated | Tạo phiên thanh toán cho booking hiện tại (`CUSTOMER` theo ownership, `STAFF`/`MANAGER` theo cinema scope, `ADMIN` bypass). |
 | `GET` | `/api/payments/sessions/{bookingId}` | ✅ Authenticated | Lấy phiên thanh toán mới nhất theo booking (scope theo user). |
 | `POST` | `/api/payments/sessions/{bookingId}/refund` | ✅ Authenticated | Tạo yêu cầu hoàn tiền nội bộ (trạng thái `REFUND_PENDING`). |
-| `POST` | `/api/payments/revenues/cinemas/search` | ✅ ADMIN/MGMT | Báo cáo doanh thu payment theo rạp, cho phép lọc `cinemaIds`, `filmIds`. |
+| `QUERY` | `/api/payments/revenues/cinemas/search` | ✅ ADMIN/MGMT | Báo cáo doanh thu payment theo rạp, cho phép lọc `cinemaIds`, `filmIds`. |
 | `POST` | `/api/payments/revenues/cinemas/export` | ✅ ADMIN/MGMT | Xuất Excel báo cáo doanh thu payment theo rạp, hỗ trợ `selectedIds` theo `cinemaId`. |
 | `POST` | `/api/payments/promotions/preview` | ✅ Authenticated | Ước tính giảm giá từ promo code trước checkout. |
 | `POST` | `/api/payments/webhooks/momo` | ❌ Public | Nhận webhook từ MoMo, verify chữ ký IPN, idempotent theo event key. |
@@ -1003,7 +1003,7 @@ Nhận job gửi mail bất đồng bộ từ **RabbitMQ** để giảm tải re
 |---|---|---|---|
 | `POST` | `/api/halls` | ✅ MGMT | Tạo hall mới với `layoutJson` (JSON sơ đồ ghế để FE render). |
 | `GET` | `/api/halls/{id}` | ❌ Public | Lấy chi tiết hall và trả `layoutJson` đầy đủ. |
-| `POST` | `/api/halls/search` | ❌ Public | Tìm hall bằng `PageRequest/PageResponse`. |
+| `QUERY` | `/api/halls/search` | ❌ Public | Tìm hall bằng `PageRequest/PageResponse`. |
 | `PATCH` | `/api/halls/{id}/layout` | ✅ MGMT | Cập nhật toàn bộ `layoutJson` của hall. |
 
 ### 7. Cinema Service (`/api/cinemas`)
@@ -1012,7 +1012,7 @@ Nhận job gửi mail bất đồng bộ từ **RabbitMQ** để giảm tải re
 |---|---|---|---|
 | `POST` | `/api/cinemas` | ✅ ADMIN | Tạo cinema mới. |
 | `GET` | `/api/cinemas/{id}` | ❌ Public | Lấy chi tiết một cinema theo id. |
-| `POST` | `/api/cinemas/search` | ❌ Public | Tìm kiếm cinema bằng `PageRequest/PageResponse`. |
+| `QUERY` | `/api/cinemas/search` | ❌ Public | Tìm kiếm cinema bằng `PageRequest/PageResponse`. |
 | `PUT` | `/api/cinemas/{id}` | ✅ ADMIN | Cập nhật thông tin cinema (địa chỉ, tọa độ, giờ hoạt động, manager). |
 | `PATCH` | `/api/cinemas/{id}` | ✅ ADMIN | Cập nhật nhanh trạng thái cinema. |
 | `DELETE` | `/api/cinemas/{id}` | ✅ ADMIN | Xóa mềm cinema và ngắt active staff mapping liên quan. |
@@ -2483,3 +2483,17 @@ Cập nhật kỹ thuật gần nhất: 03/07/2026.
 - Email và thống kê dùng entity và Spring Data JPA, với khóa chính theo booking ID. Consumer mail ghi và flush bản ghi trước khi gọi SMTP. Nếu SMTP đã nhận mail rồi tiến trình dừng trước khi DB commit, vẫn có khả năng gửi lại trong cửa sổ lỗi đó.
 - `BookingResult.jsx` đọc Payment và Booking độc lập. Khi Payment đã `PAID`, trang báo đã thanh toán ngay và tiếp tục đợi vé. Mã vé chỉ xuất hiện khi `CONFIRMED`. Nếu ghế hết hạn hoặc Booking ghi lý do từ chối, màn hình báo cần hỗ trợ đối soát.
 - Kafka dùng `127.0.0.1:19092` trên máy host và `kafka:29092` giữa các container. Thêm `-f compose.local.yaml` nếu muốn dùng Envoy local. Đã rà tĩnh các thay đổi cho luồng `PaymentSucceeded`. Phần chạy build, test và thử trên remote do người dùng thực hiện.
+
+## HTTP QUERY cho API tìm kiếm (2026-12-04)
+
+- 33 route `/search` dùng HTTP `QUERY` với JSON body. React dùng `buildQuery` trong `src/api/config/transport.js`. Chatbot gửi `QUERY` cho các mục search trong API catalog. Cập nhật cả backend, gateway, frontend và chatbot cùng đợt vì các route search đã đổi method.
+- `pom.xml` nâng Spring Boot lên 4.2.0 để dùng `RequestMethod.QUERY`. Các module dùng starter gRPC client/server do Spring Boot quản lý, và cấu hình kênh dùng `spring.grpc.client.channel.<name>.target`. Các module RabbitMQ tiếp tục dùng AMQP 0-9-1 qua `spring-boot-starter-rabbitmq`.
+- `envoy.prod.yaml` và `envoy.local.yaml` bật chấp nhận method mới ở bộ phân tích HTTP/1 và thêm `QUERY` vào CORS. `InternalAuthController` và `WebSecurityConfig` cho phép Envoy chuyển tiếp yêu cầu xác thực có method `QUERY`, với các kiểm tra quyền hiện có.
+- `mvn -DskipTests compile` thành công cho cả 14 module. Đã đối chiếu 33 mapping, phân tích cú pháp 31 file Python và đọc lại hai file cấu hình Envoy. ESLint ở `transport.js` còn hai lỗi `no-unused-vars` đã có từ trước. Chưa chạy test hoặc gửi request qua Envoy đang chạy.
+
+## Thử cache danh mục phim bằng HTTP QUERY tại Envoy (2026-12-04)
+
+- `envoy/film-query-cache.lua` chỉ chạy trên `QUERY /api/films/customer/search`, sau `ext_authz`. Cache chỉ dùng cho tài khoản `CUSTOMER`, vì kết quả cho nhân viên và quản lý có thể khác theo quyền rạp. `envoy.prod.yaml`, `envoy.local.yaml` chọn script riêng cho route này và `compose.prod.yaml` mount script vào Envoy.
+- Khóa cache dùng URL, JSON body nguyên văn và các header biểu diễn phù hợp. Cache nằm trong RAM từng worker, giữ tối đa 32 kết quả trong 20 giây, với giới hạn 8 KiB cho body yêu cầu và 128 KiB cho body phản hồi được lưu. Kết quả vừa được lưu có `x-film-query-cache: MISS`; kết quả trả từ cache có `x-film-query-cache: HIT`. Đổi nội dung JSON sẽ tra khóa khác.
+- Bộ lọc chỉ lưu phản hồi `200` JSON không mang chính sách cache/variation từ upstream. Request yêu cầu revalidation hoặc dùng điều kiện HTTP sẽ tiếp tục sang backend. Cache tự mất khi Envoy restart và danh mục có thể trễ tối đa 20 giây sau khi dữ liệu đổi.
+- Envoy 1.31.2 đã xác thực cả cấu hình local và prod. Phép thử cô lập với backend giả lập xác nhận `MISS` rồi `HIT` với cùng body, `MISS` với body khác hoặc sau TTL 20 giây, từ chối request chưa xác thực, và bỏ qua cache cho nhân viên, quản lý, route khác, request `Cache-Control: no-cache` và response `Cache-Control: no-store`. Chưa triển khai trên remote.

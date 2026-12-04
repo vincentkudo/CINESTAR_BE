@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.UUID;
@@ -60,7 +61,7 @@ public class ActorController extends BaseController {
         return ok(SuccessMessage.FETCHED, actorService.getActorById(id));
     }
 
-    @PostMapping("/search")
+    @RequestMapping(path = "/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<PageResponse<ActorResponse>>> searchActors(
             @Valid @RequestBody PageRequest<ActorField> request) {
         return ok(SuccessMessage.LISTED, actorService.searchActors(request));

@@ -23,6 +23,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.UUID;
@@ -60,7 +61,7 @@ public class PromotionController extends BaseController {
         return ok(SuccessMessage.PROMOTION_FETCHED, promotionService.getPromotionById(id, httpRequest));
     }
 
-    @PostMapping("/search")
+    @RequestMapping(path = "/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<PageResponse<PromotionResponse>>> searchPromotions(
             @Valid @RequestBody PageRequest<PromotionField> request,
             HttpServletRequest httpRequest) {

@@ -27,6 +27,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.UUID;
@@ -39,7 +40,7 @@ public class ShowTimeController extends BaseController {
     private final ShowTimeService showTimeService;
     private final SeatSuggestionService seatSuggestionService;
 
-    @PostMapping("/search")
+    @RequestMapping(path = "/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<PageResponse<ShowTimeResponse>>> searchShowtimes(
             @Valid @RequestBody PageRequest<com.cinema.showtime_service.dto.request.ShowTimeField> request,
             HttpServletRequest httpRequest) {
@@ -92,7 +93,7 @@ public class ShowTimeController extends BaseController {
         return ok(SuccessMessage.SEAT_SUGGESTIONS_FETCHED, response);
     }
 
-    @PostMapping("/films/{filmId}/search")
+    @RequestMapping(path = "/films/{filmId}/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<PageResponse<ShowTimeResponse>>> searchShowtimesByFilmId(
             @PathVariable UUID filmId,
             @Valid @RequestBody SearchShowtimesByFilmRequest request) {

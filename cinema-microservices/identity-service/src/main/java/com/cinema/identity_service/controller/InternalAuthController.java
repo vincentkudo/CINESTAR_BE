@@ -14,6 +14,7 @@ public class InternalAuthController {
             method = {
                     RequestMethod.GET,
                     RequestMethod.POST,
+                    RequestMethod.QUERY,
                     RequestMethod.PUT,
                     RequestMethod.PATCH,
                     RequestMethod.DELETE,

@@ -70,6 +70,15 @@ public class PromotionController extends BaseController {
         return ok(SuccessMessage.PROMOTIONS_SEARCHED, promotionService.searchPromotions(request, httpRequest));
     }
 
+    @DeleteMapping("/{id}/cinemas/{cinemaId}")
+    public ResponseEntity<APIResponse<ActionMessageResponse>> removePromotionCinema(
+            @PathVariable UUID id,
+            @PathVariable UUID cinemaId,
+            HttpServletRequest httpRequest) {
+        RequestAuthUtils.requireAnyRole(httpRequest, HeaderNames.ROLE_ADMIN, HeaderNames.ROLE_MANAGER);
+        return ok(SuccessMessage.PROMOTION_UPDATED, promotionService.removePromotionCinema(id, cinemaId, httpRequest));
+    }
+
     @DeleteMapping("/{id}")
     public ResponseEntity<APIResponse<ActionMessageResponse>> deletePromotion(
         @PathVariable UUID id,

@@ -36,6 +36,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -43,6 +44,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -94,7 +96,7 @@ public class PromotionServiceImpl implements PromotionService {
         UUID requesterUserId = RequestAuthUtils.requireUserId(httpRequest);
         validateUpsertRequest(request);
 
-        Promotion promotion = getPromotionEntity(id);
+        Promotion promotion = getPromotionForUpdate(id);
         ensureCanManagePromotion(role, requesterUserId, promotion);
 
         String code = normalizePromotionCode(request.getCode());
@@ -169,10 +171,35 @@ public class PromotionServiceImpl implements PromotionService {
 
     @Override
     @Transactional
+    public ActionMessageResponse removePromotionCinema(UUID id, UUID cinemaId, HttpServletRequest httpRequest) {
+        String role = RequestAuthUtils.requireRoleHeader(httpRequest);
+        UUID requesterUserId = RequestAuthUtils.requireUserId(httpRequest);
+        if (!HeaderNames.ROLE_ADMIN.equals(role) && (!HeaderNames.ROLE_MANAGER.equals(role)
+                || !loadAccessibleCinemaIds(requesterUserId, role).contains(cinemaId))) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+
+        Promotion promotion = getPromotionForUpdate(id);
+        List<PromotionCinema> mappings = promotionCinemaRepository.findAllByPromotionId(id);
+        Optional<PromotionCinema> mapping = mappings.stream()
+                .filter(item -> cinemaId.equals(item.getCinemaId()))
+                .findFirst();
+        if (mapping.isPresent()) {
+            if (mappings.size() == 1) {
+                throw new BusinessException(ErrorCode.PROMOTION_LAST_CINEMA_REQUIRED);
+            }
+            promotionCinemaRepository.delete(mapping.get());
+            promotion.setTimeUpdated(LocalDateTime.now());
+        }
+        return ActionMessageResponse.builder().message(SuccessMessage.PROMOTION_UPDATED.getMessage()).build();
+    }
+
+    @Override
+    @Transactional
     public ActionMessageResponse deletePromotion(UUID id, HttpServletRequest httpRequest) {
         String role = RequestAuthUtils.requireRoleHeader(httpRequest);
         UUID requesterUserId = RequestAuthUtils.requireUserId(httpRequest);
-        Promotion promotion = getPromotionEntity(id);
+        Promotion promotion = getPromotionForUpdate(id);
         ensureCanManagePromotion(role, requesterUserId, promotion);
 
         promotion.setStatus(PromotionStatus.INACTIVE);
@@ -278,6 +305,14 @@ public class PromotionServiceImpl implements PromotionService {
         if (!isVisibleToCinemaScope(promotion, accessibleCinemaIds)) {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
+    }
+
+    private Promotion getPromotionForUpdate(UUID id) {
+        if (id == null) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST);
+        }
+        return promotionRepository.findByIdForUpdate(id)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
     }
 
     private Promotion getPromotionEntity(UUID id) {

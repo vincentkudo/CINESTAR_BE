@@ -27,6 +27,8 @@ public enum ErrorCode {
         PROMOTION_MAX_USAGE_COUNT_INVALID("4414", "Số lượt sử dụng tối đa phải lớn hơn 0", HttpStatus.BAD_REQUEST),
         PROMOTION_CINEMA_REQUIRED("4415", "Khuyến mãi của manager phải chọn ít nhất một rạp", HttpStatus.BAD_REQUEST),
         PROMOTION_CODE_EXISTED("4416", "Mã khuyến mãi đã tồn tại", HttpStatus.CONFLICT),
+        PROMOTION_LAST_CINEMA_REQUIRED("4439", "Không thể gỡ rạp cuối cùng. Hãy ngừng hoạt động mã nếu muốn dừng ưu đãi.",
+                        HttpStatus.CONFLICT),
         PAYMENT_SESSION_STATUS_INVALID("4417", "Phiên thanh toán không ở trạng thái hợp lệ để thực hiện thao tác này",
                         HttpStatus.BAD_REQUEST),
         REFUND_STATUS_INVALID("4418", "Giao dịch không ở trạng thái hợp lệ để hoàn tiền", HttpStatus.BAD_REQUEST),

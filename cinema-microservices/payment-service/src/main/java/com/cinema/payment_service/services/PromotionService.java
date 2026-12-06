@@ -19,5 +19,7 @@ public interface PromotionService {
 
     PageResponse<PromotionResponse> searchPromotions(PageRequest<PromotionField> request, HttpServletRequest httpRequest);
 
+    ActionMessageResponse removePromotionCinema(UUID id, UUID cinemaId, HttpServletRequest httpRequest);
+
     ActionMessageResponse deletePromotion(UUID id, HttpServletRequest httpRequest);
 }

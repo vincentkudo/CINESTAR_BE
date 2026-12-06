@@ -2503,3 +2503,9 @@ Cập nhật kỹ thuật gần nhất: 03/07/2026.
 - `QUERY /api/films/customer/search` nhận truy vấn khách qua Envoy cho đúng phương thức và đường dẫn. Envoy bỏ header nhận diện người dùng ở nhánh khách. Nhánh có thông tin đăng nhập giữ xác thực và phạm vi rạp hiện có.
 - `FilmServiceImpl` giới hạn kết quả khách ở phim đang chiếu và sắp chiếu. Bộ lọc ngày chiếu, thể loại, diễn viên, đạo diễn và khoảng ngày phát hành vẫn được áp dụng.
 - Đã kiểm tra cú pháp cấu hình Envoy local và production. Cần cập nhật đồng thời cấu hình gateway và image film-service trên VPS trước khi danh mục công khai hoạt động.
+
+## Ngừng áp dụng mã giảm giá tại từng rạp (2026-12-07)
+
+- `DELETE /api/promotions/{id}/cinemas/{cinemaId}` kiểm tra phân công hiện tại của Quản lý và chỉ gỡ liên kết với rạp được chọn. Admin có thể gỡ tại bất kỳ rạp nào. Sau khi gỡ, quyền sửa toàn bộ mã dựa trên các rạp còn lại.
+- Sửa, xóa và gỡ rạp cùng khóa bản ghi mã trong giao dịch. API chặn gỡ rạp cuối cùng để danh sách rỗng không biến mã thành ưu đãi toàn hệ thống.
+- `PromotionServiceImplTest` qua 13 kiểm thử, gồm gỡ đúng rạp được phân công, gọi lại thao tác gỡ, từ chối rạp ngoài phạm vi và giữ lại rạp cuối. Cấu hình Envoy hiện tại đã chuyển tiếp nhóm đường dẫn này sang payment-service.

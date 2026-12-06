@@ -148,12 +148,15 @@ public class FilmServiceImpl implements FilmService {
         if (request != null && request.getShowtimeDate() != null && showtimeScopedFilmIds.isEmpty()) {
             return emptyCursorPageResponse();
         }
-        return searchFilmsInternal(request, showtimeScopedFilmIds, false);
+        return searchFilmsInternal(request, showtimeScopedFilmIds, false, false);
     }
 
     @Override
     @Transactional(readOnly = true)
     public CursorPageResponse<FilmResponse> searchCustomerFilms(FilmCursorPageRequest request, HttpServletRequest httpRequest) {
+        if (!org.springframework.util.StringUtils.hasText(httpRequest.getHeader(HeaderNames.X_USER_ROLE))) {
+            return searchGuestCatalog(request);
+        }
         String role = normalizeRole(RequestAuthUtils.requireRoleHeader(httpRequest));
         Set<UUID> scopedFilmIds = resolveScopedActiveFilmIds(request, httpRequest, role);
         if (scopedFilmIds.isEmpty()) {
@@ -168,7 +171,20 @@ public class FilmServiceImpl implements FilmService {
             }
         }
 
-        return searchFilmsInternal(request, scopedFilmIds, true);
+        return searchFilmsInternal(request, scopedFilmIds, true, false);
+    }
+
+    private CursorPageResponse<FilmResponse> searchGuestCatalog(FilmCursorPageRequest request) {
+        Set<UUID> scopedFilmIds = resolveActiveFilmIdsByShowtimeDate(request.getShowtimeDate());
+        if (request.getCinemaId() != null) {
+            Set<UUID> cinemaFilmIds = showtimeGrpcClient.getActiveFilmIdsByCinema(request.getCinemaId());
+            scopedFilmIds = request.getShowtimeDate() == null ? cinemaFilmIds
+                    : intersectFilmIds(scopedFilmIds, cinemaFilmIds);
+        }
+        if (scopedFilmIds != null && scopedFilmIds.isEmpty()) {
+            return emptyCursorPageResponse();
+        }
+        return searchFilmsInternal(request, scopedFilmIds, false, true);
     }
 
     @Override
@@ -216,7 +232,8 @@ public class FilmServiceImpl implements FilmService {
     private CursorPageResponse<FilmResponse> searchFilmsInternal(
             FilmCursorPageRequest request,
             Set<UUID> scopedFilmIds,
-            boolean applyCustomerStatusScope) {
+            boolean applyCustomerStatusScope,
+            boolean guestCatalog) {
         log.info(
                 "Getting films (cursor={}, size={}, keyword={}, sortBy={}, filterBy={}, dateRange={}, showtimeDate={}, cinemaId={}, customerScope={})",
                 request.getCursor(),
@@ -239,6 +256,10 @@ public class FilmServiceImpl implements FilmService {
                 : new ArrayList<>(request.getFilterBy());
         appendReleaseDateRangeFilter(filterFields, request.getDateRange());
         appendGenreFilter(filterFields, request == null ? null : request.getGenre());
+        if (guestCatalog) {
+            filterFields.add(publicFilmStatuses());
+        }
+
 
         if (scopedFilmIds != null) {
             if (applyCustomerStatusScope) {
@@ -344,13 +365,7 @@ public class FilmServiceImpl implements FilmService {
                 .filter(filter -> filter != null && filter.getField() != FilmField.STATUS)
                 .collect(Collectors.toCollection(ArrayList::new));
 
-        scopedFilters.add(FilterField.<FilmField>builder()
-                .field(FilmField.STATUS)
-                .operator("IN")
-                .value(List.of(
-                        FilmEnum.FilmStatus.NOW_SHOWING.name(),
-                        FilmEnum.FilmStatus.COMING_SOON.name()))
-                .build());
+        scopedFilters.add(publicFilmStatuses());
 
         scopedFilters.add(FilterField.<FilmField>builder()
                 .field(FilmField.ID)
@@ -358,6 +373,12 @@ public class FilmServiceImpl implements FilmService {
                 .value(activeFilmIds.stream().map(UUID::toString).toList())
                 .build());
         return scopedFilters;
+    }
+
+    private FilterField<FilmField> publicFilmStatuses() {
+        return FilterField.<FilmField>builder().field(FilmField.STATUS).operator("IN")
+                .value(List.of(FilmEnum.FilmStatus.NOW_SHOWING.name(), FilmEnum.FilmStatus.COMING_SOON.name()))
+                .build();
     }
 
     private List<FilterField<FilmField>> scopeFilmFilters(

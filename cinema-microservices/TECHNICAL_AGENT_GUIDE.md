@@ -2497,3 +2497,9 @@ Cập nhật kỹ thuật gần nhất: 03/07/2026.
 - Khóa cache dùng URL, JSON body nguyên văn và các header biểu diễn phù hợp. Cache nằm trong RAM từng worker, giữ tối đa 32 kết quả trong 20 giây, với giới hạn 8 KiB cho body yêu cầu và 128 KiB cho body phản hồi được lưu. Kết quả vừa được lưu có `x-film-query-cache: MISS`; kết quả trả từ cache có `x-film-query-cache: HIT`. Đổi nội dung JSON sẽ tra khóa khác.
 - Bộ lọc chỉ lưu phản hồi `200` JSON không mang chính sách cache/variation từ upstream. Request yêu cầu revalidation hoặc dùng điều kiện HTTP sẽ tiếp tục sang backend. Cache tự mất khi Envoy restart và danh mục có thể trễ tối đa 20 giây sau khi dữ liệu đổi.
 - Envoy 1.31.2 đã xác thực cả cấu hình local và prod. Phép thử cô lập với backend giả lập xác nhận `MISS` rồi `HIT` với cùng body, `MISS` với body khác hoặc sau TTL 20 giây, từ chối request chưa xác thực, và bỏ qua cache cho nhân viên, quản lý, route khác, request `Cache-Control: no-cache` và response `Cache-Control: no-store`. Chưa triển khai trên remote.
+
+## Danh mục phim cho khách chưa đăng nhập (2026-12-06)
+
+- `QUERY /api/films/customer/search` nhận truy vấn khách qua Envoy cho đúng phương thức và đường dẫn. Envoy bỏ header nhận diện người dùng ở nhánh khách. Nhánh có thông tin đăng nhập giữ xác thực và phạm vi rạp hiện có.
+- `FilmServiceImpl` giới hạn kết quả khách ở phim đang chiếu và sắp chiếu. Bộ lọc ngày chiếu, thể loại, diễn viên, đạo diễn và khoảng ngày phát hành vẫn được áp dụng.
+- Đã kiểm tra cú pháp cấu hình Envoy local và production. Cần cập nhật đồng thời cấu hình gateway và image film-service trên VPS trước khi danh mục công khai hoạt động.

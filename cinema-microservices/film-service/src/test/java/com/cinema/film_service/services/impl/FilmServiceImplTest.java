@@ -140,6 +140,28 @@ class FilmServiceImplTest {
     }
 
     @Test
+    void searchCustomerFilms_shouldConstrainGuestToPublicStatusesAndHonorFilters() {
+        FilmCursorPageRequest request = new FilmCursorPageRequest();
+        var status = FilterField.<FilmField>builder().field(FilmField.STATUS).operator("EQ").value("NOW_SHOWING").build();
+        var actor = FilterField.<FilmField>builder().field(FilmField.ACTOR).operator("LIKE").value("Tom").build();
+        request.setFilterBy(List.of(status, actor));
+        when(filmRepositoryImpl.searchWithCursorAndSortAndFilter(any(), nullable(String.class), anyInt(), anyList(), anyList()))
+                .thenReturn(List.of());
+
+        assertTrue(filmService.searchCustomerFilms(request, mockRequest(null)).getData().isEmpty());
+
+        ArgumentCaptor<List<FilterField<FilmField>>> filters = ArgumentCaptor.forClass(List.class);
+        verify(filmRepositoryImpl).searchWithCursorAndSortAndFilter(any(), nullable(String.class), anyInt(), anyList(), filters.capture());
+        assertThat(filters.getValue()).contains(status, actor);
+        assertThat(filters.getValue()).anySatisfy(filter -> {
+            assertThat(filter.getField()).isEqualTo(FilmField.STATUS);
+            assertThat(filter.getOperator()).isEqualTo("IN");
+            assertThat(filter.getValue()).isEqualTo(List.of("NOW_SHOWING", "COMING_SOON"));
+        });
+        verify(showtimeGrpcClient, never()).getActiveFilmIds();
+    }
+
+    @Test
     void searchCustomerFilms_shouldScopeToAllowedStatusesAndActiveFilmIds() {
         UUID film1Id = UUID.randomUUID();
         UUID film2Id = UUID.randomUUID();

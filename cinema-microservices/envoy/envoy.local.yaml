@@ -121,6 +121,28 @@ static_resources:
                           route:
                             cluster: user-service
                             timeout: 30s
+                        # CinemaStar guest film options
+                        - match:
+                            safe_regex:
+                              regex: "^/api/films/(actors|directors|types)/search$"
+                            headers:
+                              - name: ":method"
+                                string_match:
+                                  exact: "QUERY"
+                              - name: "cookie"
+                                present_match: false
+                              - name: "authorization"
+                                present_match: false
+                          request_headers_to_remove:
+                            - x-user-id
+                            - x-user-role
+                          route:
+                            cluster: film-service
+                            timeout: 30s
+                          typed_per_filter_config:
+                            envoy.filters.http.ext_authz:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
+                              disabled: true
                         - match:
                             path: /api/films/customer/search
                             headers:
@@ -509,6 +531,28 @@ static_resources:
                           route:
                             cluster: review-service
                             timeout: 30s
+                        # CinemaStar guest film options
+                        - match:
+                            safe_regex:
+                              regex: "^/api/films/(actors|directors|types)/search$"
+                            headers:
+                              - name: ":method"
+                                string_match:
+                                  exact: "QUERY"
+                              - name: "cookie"
+                                present_match: false
+                              - name: "authorization"
+                                present_match: false
+                          request_headers_to_remove:
+                            - x-user-id
+                            - x-user-role
+                          route:
+                            cluster: film-service
+                            timeout: 30s
+                          typed_per_filter_config:
+                            envoy.filters.http.ext_authz:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
+                              disabled: true
                         - match:
                             path: /api/films/customer/search
                             headers:
@@ -795,7 +839,6 @@ static_resources:
     - name: film-service
       connect_timeout: 1s
       type: LOGICAL_DNS
-      http2_protocol_options: {}
       dns_lookup_family: ALL
       lb_policy: ROUND_ROBIN
       load_assignment:

@@ -45,6 +45,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -417,12 +418,10 @@ class CinemaServiceImplTest {
                 .id(cinemaId)
                 .managerId(managerId)
                 .build());
-        when(userGrpcClient.getUserNameById(managerId)).thenReturn("Manager One");
-
         CinemaResponse response = withRequestContext(adminRequest(), () -> cinemaService.getCinemaById(cinemaId));
 
         assertThat(response.getId()).isEqualTo(cinemaId);
-        assertThat(response.getManagerName()).isEqualTo("Manager One");
+        verifyNoInteractions(userGrpcClient);
     }
 
     @Test
@@ -460,12 +459,25 @@ class CinemaServiceImplTest {
                 .id(cinemaId)
                 .managerId(managerId)
                 .build());
-        when(userGrpcClient.getUserNameById(managerId)).thenReturn("Manager One");
-
         CinemaResponse response = withRequestContext(staffRequest(staffId), () -> cinemaService.getCinemaById(cinemaId));
 
         assertThat(response.getId()).isEqualTo(cinemaId);
-        assertThat(response.getManagerName()).isEqualTo("Manager One");
+        verifyNoInteractions(userGrpcClient);
+    }
+
+    @Test
+    void scopedCinemaIdsUseOnlyIdQueriesWithoutCallingUserService() {
+        UUID actor = UUID.randomUUID();
+        UUID cinema = UUID.randomUUID();
+        when(cinemaRepository.findManagedCinemaIds(actor)).thenReturn(List.of(cinema));
+        when(cinemaRepository.findAssignedCinemaIds(actor, CinemaStatus.ACTIVE)).thenReturn(List.of(cinema));
+
+        assertThat(cinemaService.getAccessibleCinemaIdsByUserId(actor, HeaderNames.ROLE_MANAGER)).containsExactly(cinema);
+        assertThat(cinemaService.getAccessibleCinemaIdsByUserId(actor, HeaderNames.ROLE_STAFF)).containsExactly(cinema);
+        BusinessException denied = assertThrows(BusinessException.class,
+                () -> cinemaService.getAccessibleCinemaIdsByUserId(actor, HeaderNames.ROLE_CUSTOMER));
+        assertThat(denied.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN);
+        verifyNoInteractions(userGrpcClient, cinemaMapper, cinemaStaffRepository);
     }
 
     @Test

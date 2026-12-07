@@ -10,6 +10,7 @@ service CinemaInternalService {
   rpc GetAllActiveCinemas(GetAllActiveCinemasRequest) returns (GetAllActiveCinemasReply);
   rpc GetCinemaByUserId(GetCinemaByUserIdRequest) returns (GetCinemaByUserIdReply);
   rpc GetCinemasByUserId(GetCinemaByUserIdRequest) returns (GetCinemasByUserIdReply);
+  rpc GetCinemaIdsByUserId(GetCinemaByUserIdRequest) returns (GetCinemaIdsByUserIdReply);
   rpc GetCinemaById(GetCinemaByIdRequest) returns (GetCinemaByIdReply);
 }
 
@@ -47,6 +48,12 @@ message GetCinemasByUserIdReply {
   string error_key = 2;
   string message = 3;
   repeated CinemaPayload cinemas = 4;
+}
+
+message GetCinemaIdsByUserIdReply {
+  bool success = 1;
+  string error_key = 2;
+  repeated string cinema_ids = 3;
 }
 
 message GetCinemaByIdRequest {

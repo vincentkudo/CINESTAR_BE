@@ -41,6 +41,8 @@ public class UpdateStaffRequest {
     @Column(length = 15)
     private String phone;
 
+    private String cccdLastFive;
+
     @Size(max = 50, message = "Mã ngân hàng tối đa 50 ký tự")
     private String bankCode;
 

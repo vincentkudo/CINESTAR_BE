@@ -12,6 +12,7 @@ import com.cinema.grpc.cinema.GetCinemaByIdReply;
 import com.cinema.grpc.cinema.GetCinemaByIdRequest;
 import com.cinema.grpc.cinema.GetCinemaByUserIdReply;
 import com.cinema.grpc.cinema.GetCinemaByUserIdRequest;
+import com.cinema.grpc.cinema.GetCinemaIdsByUserIdReply;
 import com.cinema.grpc.cinema.GetCinemasByUserIdReply;
 import io.grpc.BindableService;
 import io.grpc.stub.StreamObserver;
@@ -72,7 +73,7 @@ public class CinemaInternalGrpcService extends CinemaInternalServiceGrpc.CinemaI
         }
 
         try {
-            List<CinemaResponse> cinemas = cinemaService.getAccessibleCinemasByUserId(userId, request.getRole());
+            List<CinemaResponse> cinemas = cinemaService.getAccessibleCinemaSummariesByUserId(userId, request.getRole());
             CinemaResponse cinema = cinemas.isEmpty() ? null : cinemas.get(0);
             responseObserver.onNext(GetCinemaByUserIdReply.newBuilder()
                     .setSuccess(true)
@@ -100,7 +101,7 @@ public class CinemaInternalGrpcService extends CinemaInternalServiceGrpc.CinemaI
         }
 
         try {
-            List<CinemaResponse> cinemas = cinemaService.getAccessibleCinemasByUserId(userId, request.getRole());
+            List<CinemaResponse> cinemas = cinemaService.getAccessibleCinemaSummariesByUserId(userId, request.getRole());
             responseObserver.onNext(GetCinemasByUserIdReply.newBuilder()
                     .setSuccess(true)
                     .setMessage("Cinemas fetched successfully")
@@ -113,6 +114,26 @@ public class CinemaInternalGrpcService extends CinemaInternalServiceGrpc.CinemaI
             log.error("Unexpected gRPC error while fetching cinemas by user id", ex);
             failCinemasByUserId(responseObserver, ErrorCode.INTERNAL_ERROR.name(), ErrorCode.INTERNAL_ERROR.getMessage());
         }
+    }
+
+    @Override
+    public void getCinemaIdsByUserId(GetCinemaByUserIdRequest request,
+                                    StreamObserver<GetCinemaIdsByUserIdReply> responseObserver) {
+        GetCinemaIdsByUserIdReply.Builder reply = GetCinemaIdsByUserIdReply.newBuilder();
+        try {
+            UUID userId = UUID.fromString(request.getUserId());
+            List<UUID> ids = cinemaService.getAccessibleCinemaIdsByUserId(userId, request.getRole());
+            reply.setSuccess(true).addAllCinemaIds(ids.stream().map(UUID::toString).toList());
+        } catch (IllegalArgumentException ex) {
+            reply.setErrorKey(ErrorCode.INVALID_FORMAT.name());
+        } catch (BusinessException ex) {
+            reply.setErrorKey(ex.getErrorCode().name());
+        } catch (RuntimeException ex) {
+            log.error("Could not load cinema IDs for scoped access", ex);
+            reply.setErrorKey(ErrorCode.INTERNAL_ERROR.name());
+        }
+        responseObserver.onNext(reply.build());
+        responseObserver.onCompleted();
     }
 
     @Override

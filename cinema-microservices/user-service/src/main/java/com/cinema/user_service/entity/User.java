@@ -47,6 +47,9 @@ public class User {
     @Column(length = 15, unique = true)
     String phone;
 
+    @Column(name = "cccd_last_five", length = 5)
+    String cccdLastFive;
+
     @Column(name = "bank_code", length = 50)
     String bankCode;
 

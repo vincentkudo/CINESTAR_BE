@@ -19,6 +19,7 @@ public interface UserMapper {
     @Mapping(target = "loyaltyPoints", ignore = true)
     @Mapping(target = "lifetimePaidAmount", ignore = true)
     @Mapping(target = "isDeleted", ignore = true)
+    @Mapping(target = "cccdLastFive", ignore = true)
     User toUser(RegisterCustomerRequest registerCustomerRequest);
 
     @Mapping(target = "timeCreated", ignore = true)
@@ -26,6 +27,7 @@ public interface UserMapper {
     @Mapping(target = "loyaltyPoints", ignore = true)
     @Mapping(target = "lifetimePaidAmount", ignore = true)
     @Mapping(target = "isDeleted", ignore = true)
+    @Mapping(target = "cccdLastFive", ignore = true)
     User toUserManager(RegisterManagerRequest registerManagerRequest);
 
     //Tự tạo ra Object nên cần Annotation @Mapping để bỏ qua các trường không có dữ liệu
@@ -34,6 +36,7 @@ public interface UserMapper {
     @Mapping(target = "loyaltyPoints", ignore = true)
     @Mapping(target = "lifetimePaidAmount", ignore = true)
     @Mapping(target = "isDeleted", ignore = true)
+    @Mapping(target = "cccdLastFive", ignore = true)
     User toUserStaff(RegisterStaffRequest registerStaffRequest);
 
     //Map vào object đã có sẳn update object
@@ -47,6 +50,7 @@ public interface UserMapper {
     @Mapping(target = "loyaltyPoints", ignore = true)
     @Mapping(target = "lifetimePaidAmount", ignore = true)
     @Mapping(target = "isDeleted", ignore = true)
+    @Mapping(target = "cccdLastFive", ignore = true)
     void updateUserCustomer(@MappingTarget User user, UpdateCustomerRequest request);
 
     @Mapping(target = "id", ignore = true)
@@ -56,6 +60,7 @@ public interface UserMapper {
     @Mapping(target = "loyaltyPoints", ignore = true)
     @Mapping(target = "lifetimePaidAmount", ignore = true)
     @Mapping(target = "isDeleted", ignore = true)
+    @Mapping(target = "cccdLastFive", ignore = true)
     void updateUserManager(@MappingTarget User user, UpdateManagerRequest request);
 
     @Mapping(target = "id", ignore = true)
@@ -65,10 +70,12 @@ public interface UserMapper {
     @Mapping(target = "loyaltyPoints", ignore = true)
     @Mapping(target = "lifetimePaidAmount", ignore = true)
     @Mapping(target = "isDeleted", ignore = true)
+    @Mapping(target = "cccdLastFive", ignore = true)
     void updateUserStaff(@MappingTarget User user, UpdateStaffRequest request);
 
     @Mapping(target = "identityAccount", ignore = true)
     @Mapping(target = "customerRank", ignore = true)
+    @Mapping(target = "maskedCccd", ignore = true)
     UserResponse toUserResponse(User user);
     List<UserResponse> toUserResponseList(List<User> users);
 }

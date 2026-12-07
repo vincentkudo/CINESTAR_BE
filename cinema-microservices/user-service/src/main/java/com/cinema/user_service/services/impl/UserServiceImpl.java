@@ -17,6 +17,7 @@ import com.cinema.user_service.dto.response.CustomerRankResponse;
 import com.cinema.user_service.dto.response.CustomerRankSnapshot;
 import com.cinema.user_service.dto.response.UserExistenceResponse;
 import com.cinema.user_service.dto.response.UserResponse;
+import com.cinema.user_service.dto.response.UserDirectoryEntry;
 import com.cinema.user_service.entity.User;
 import com.cinema.user_service.mapper.UserMapper;
 import com.cinema.user_service.repository.UserRepository;
@@ -25,12 +26,14 @@ import com.cinema.user_service.services.CustomerRankService;
 import com.cinema.user_service.services.UserService;
 import com.cinema.user_service.services.audit.UserAuditEmailService;
 import com.cinema.user_service.grpc.IdentityGrpcClient;
+import com.cinema.user_service.support.CccdMask;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -212,6 +215,9 @@ public class UserServiceImpl implements UserService {
     public ActionMessageResponse updateStaffProfile(UpdateStaffRequest request, HttpServletRequest httpRequest) {
         UUID userUUID = RequestAuthUtils.requireUserId(httpRequest, ErrorCode.UNAUTHORIZED);
         RequestAuthUtils.requireRole(httpRequest, HeaderNames.ROLE_STAFF, log, "updateStaffProfile");
+        if (request.getCccdLastFive() != null) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
         AuditIdentity actor = resolveActor(httpRequest);
 
         User staff = userRepository.findByIdAndRoleAndIsDeletedFalse(userUUID, UserEnum.UserRole.STAFF)
@@ -315,6 +321,13 @@ public class UserServiceImpl implements UserService {
         UUID actorId = RequestAuthUtils.requireUserId(httpRequest, ErrorCode.UNAUTHORIZED);
         UserEnum.UserRole actorRole = parseUserRole(RequestAuthUtils.requireRoleHeader(httpRequest));
         requireAdminOrManager(actorRole, "updateStaffProfileById");
+        String cccdLastFive = request.getCccdLastFive();
+        if (cccdLastFive != null) {
+            requireAdminOnly(actorRole, "updateStaffCccdLastFive");
+            if (!cccdLastFive.isEmpty() && !CccdMask.isValidLastFive(cccdLastFive)) {
+                throw new BusinessException(ErrorCode.INVALID_INPUT);
+            }
+        }
 
         User target = userRepository.findByIdAndRoleAndIsDeletedFalse(userId, UserEnum.UserRole.STAFF)
                 .orElseThrow(() -> new BusinessException(ErrorCode.USER_NOT_FOUND));
@@ -328,6 +341,9 @@ public class UserServiceImpl implements UserService {
         ensureEmailAvailableForUpdate(target.getEmail(), request.getEmail());
         ensurePhoneAvailableForUpdate(target.getPhone(), request.getPhone());
         userMapper.updateUserStaff(target, request);
+        if (cccdLastFive != null) {
+            target.setCccdLastFive(cccdLastFive.isEmpty() ? null : cccdLastFive);
+        }
         userRepository.save(target);
         applyPasswordChangeIfRequested(target.getId(), request.getOldPassword(), request.getNewPassword(), false);
         syncIdentityEmailIfChanged(target.getId(), original.email(), request.getEmail());
@@ -582,6 +598,7 @@ public class UserServiceImpl implements UserService {
     }
 
     @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public UserResponse getUserById(UUID userId, HttpServletRequest httpRequest) {
         UUID requesterUserId = RequestAuthUtils.requireUserId(httpRequest, ErrorCode.UNAUTHORIZED);
         String requesterRoleRaw = RequestAuthUtils.requireRoleHeader(httpRequest);
@@ -606,6 +623,9 @@ public class UserServiceImpl implements UserService {
                 targetUser.getLifetimePaidAmount(),
                 targetUser.getLoyaltyPoints());
         UserResponse response = toRankedUserResponse(targetUser);
+        if (targetUser.getRole() == UserEnum.UserRole.STAFF) {
+            response.setMaskedCccd(CccdMask.mask(targetUser.getCccdLastFive()));
+        }
         response.setIdentityAccount(identityGrpcClient.getAccountByUserId(userId));
         return response;
     }
@@ -615,6 +635,18 @@ public class UserServiceImpl implements UserService {
         User user = userRepository.findByIdAndIsDeletedFalse(userId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.USER_NOT_FOUND));
         return toRankedUserResponse(user);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<UserDirectoryEntry> getUserDirectory(List<UUID> ids) {
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        return userRepository.findDirectoryByIds(ids).stream()
+                .map(user -> new UserDirectoryEntry(user.getId(), user.getName(),
+                        user.getRole() == UserEnum.UserRole.STAFF ? CccdMask.mask(user.getCccdLastFive()) : null))
+                .toList();
     }
 
     @Override
@@ -644,9 +676,16 @@ public class UserServiceImpl implements UserService {
         Pageable pageable = pageRequest.toPageable();
         String keyword = pageRequest.getNormalizedKeyword();
         Page<User> userPage = userRepository.searchByRoleAndKeyword(UserEnum.UserRole.STAFF, keyword, pageable);
+        boolean showMaskedCccd = HeaderNames.ROLE_ADMIN.equals(RequestAuthUtils.requireRoleHeader(request));
 
         return PageResponse.<UserResponse>builder()
-                .data(toRankedUserResponses(userPage.getContent()))
+                .data(userPage.getContent().stream().map(user -> {
+                    UserResponse response = toRankedUserResponse(user);
+                    if (showMaskedCccd) {
+                        response.setMaskedCccd(CccdMask.mask(user.getCccdLastFive()));
+                    }
+                    return response;
+                }).toList())
                 .currentPage(pageRequest.getPageOrDefault())
                 .totalPages(userPage.getTotalPages())
                 .totalElements(userPage.getTotalElements())

@@ -8,6 +8,7 @@ import com.cinema.cinema_service.dto.request.UpdateCinemaStatusRequest;
 import com.cinema.cinema_service.dto.response.CinemaResponse;
 import com.cinema.cinema_service.dto.response.CinemaStaffResponse;
 import com.cinema.cinema_service.services.CinemaService;
+import com.cinema.cinema_service.services.CinemaDetailsService;
 import com.cinema.controller.BaseController;
 import com.cinema.dto.request.PageRequest;
 import com.cinema.dto.response.APIResponse;
@@ -38,6 +39,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class CinemaController extends BaseController {
     private final CinemaService cinemaService;
+    private final CinemaDetailsService cinemaDetailsService;
 
     @PostMapping
     public ResponseEntity<APIResponse<ActionMessageResponse>> createCinema(
@@ -48,8 +50,9 @@ public class CinemaController extends BaseController {
     }
 
     @GetMapping("/{id}")
-    public ResponseEntity<APIResponse<CinemaResponse>> getCinemaById(@PathVariable UUID id) {
-        CinemaResponse response = cinemaService.getCinemaById(id);
+    public ResponseEntity<APIResponse<CinemaResponse>> getCinemaById(
+            @PathVariable UUID id, HttpServletRequest request) {
+        CinemaResponse response = cinemaDetailsService.getCinemaDetails(id, request);
         return ok(SuccessMessage.CINEMA_FETCHED, response);
     }
 

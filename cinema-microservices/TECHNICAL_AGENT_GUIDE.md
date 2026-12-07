@@ -2509,3 +2509,11 @@ Cập nhật kỹ thuật gần nhất: 03/07/2026.
 - `DELETE /api/promotions/{id}/cinemas/{cinemaId}` kiểm tra phân công hiện tại của Quản lý và chỉ gỡ liên kết với rạp được chọn. Admin có thể gỡ tại bất kỳ rạp nào. Sau khi gỡ, quyền sửa toàn bộ mã dựa trên các rạp còn lại.
 - Sửa, xóa và gỡ rạp cùng khóa bản ghi mã trong giao dịch. API chặn gỡ rạp cuối cùng để danh sách rỗng không biến mã thành ưu đãi toàn hệ thống.
 - `PromotionServiceImplTest` qua 13 kiểm thử, gồm gỡ đúng rạp được phân công, gọi lại thao tác gỡ, từ chối rạp ngoài phạm vi và giữ lại rạp cuối. Cấu hình Envoy hiện tại đã chuyển tiếp nhóm đường dẫn này sang payment-service.
+
+## Chi tiết nhân viên theo rạp và CCCD đã che (2026-12-07)
+
+- `GetCinemaIdsByUserId` đọc ID rạp trực tiếp để kiểm tra phạm vi, giữ điều kiện rạp chưa xóa và yêu cầu phân công đang hoạt động với Nhân viên. Các RPC gRPC lấy danh sách rạp cũ giữ nguyên payload và bỏ phần gọi ngược để lấy tên quản lý không dùng trong payload.
+- API `GET /api/cinemas/{id}` xác thực quyền xem và hoàn tất đọc DB trước khi gọi `GetUserDirectory` một lần cho quản lý và nhân viên đã phân công. Phản hồi giữ `staffIds` và thêm `staffs` chỉ chứa ID, tên và CCCD đã che cho Admin hoặc Quản lý có quyền xem rạp.
+- Admin cập nhật hoặc xóa năm số cuối ở form sửa hồ sơ Nhân viên. `user-service` lưu chuỗi tối đa năm chữ số, giữ số 0 đầu, và chỉ trả chuỗi đã che. API từ chối tài khoản khác ghi giá trị và từ chối chuỗi dài hơn năm chữ số.
+- Test local dùng PostgreSQL thật, dịch vụ Identity giả lập và giới hạn pool 6/4. Toàn bộ 360 lượt đọc với tối đa 30 request đồng thời thành công, p95 293 ms, cao nhất 358 ms. Log không ghi timeout Hikari hay lỗi `9105`/`9500`. Build Java với 68 unit test qua.
+- Khi phát hành riêng từng service, nâng `cinema-service` trước để cung cấp RPC kiểm tra phạm vi mới, kế tiếp nâng `user-service` để cung cấp danh sách theo nhóm, sau đó mới phát hành frontend. Cấu hình `ddl-auto=update` tạo cột `cccd_last_five` nullable trong DB của `user-service`.

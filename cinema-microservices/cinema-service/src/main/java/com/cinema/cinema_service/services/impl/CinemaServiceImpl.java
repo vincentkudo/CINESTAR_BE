@@ -45,6 +45,7 @@ import java.util.LinkedHashSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -91,16 +92,13 @@ public class CinemaServiceImpl implements CinemaService {
                 .build();
     }
 
-    // Lay chi tiet rap, sau do gan them staff va ten manager cho response.
+    // Đọc và kiểm tra quyền trong transaction trước khi lấy tên từ user-service.
     @Override
     @Transactional(readOnly = true)
     public CinemaResponse getCinemaById(UUID cinemaId) {
         Cinema cinema = getActiveCinemaOrThrow(cinemaId);
         authorizeCinemaReadAccess(cinema);
-        List<UUID> staffIds = getActiveStaffIdsByCinemaId(cinemaId);
-        CinemaResponse response = cinemaMapper.toResponse(cinema, staffIds);
-        populateManagerName(response);
-        return response;
+        return cinemaMapper.toResponse(cinema, getActiveStaffIdsByCinemaId(cinemaId));
     }
 
     // Tim rap theo keyword/filter/page, dong thoi scope lai theo role dang nhap.
@@ -234,22 +232,38 @@ public class CinemaServiceImpl implements CinemaService {
     @Override
     @Transactional(readOnly = true)
     public List<CinemaResponse> getAccessibleCinemasByUserId(UUID userId, String role) {
-        String normalizedRole = role == null ? "" : role.trim().toUpperCase();
-        if (HeaderNames.ROLE_STAFF.equals(normalizedRole)) {
-            return getCinemasByStaffId(userId);
+        if (HeaderNames.ROLE_STAFF.equalsIgnoreCase(role == null ? "" : role.trim())) {
+            return findActiveCinemaByStaffId(userId).map(this::mapCinemaToResponse).stream().toList();
         }
         return getCinemasByManagerId(userId);
     }
 
-    // Staff chi lay rap co lien ket active, sau do map thanh response day du.
-    private List<CinemaResponse> getCinemasByStaffId(UUID staffId) {
+    @Override
+    @Transactional(readOnly = true)
+    public List<CinemaResponse> getAccessibleCinemaSummariesByUserId(UUID userId, String role) {
+        List<Cinema> cinemas = HeaderNames.ROLE_STAFF.equalsIgnoreCase(role == null ? "" : role.trim())
+                ? findActiveCinemaByStaffId(userId).stream().toList()
+                : cinemaRepository.findAllByManagerIdAndIsDeletedFalseOrderByCreatedAtDesc(userId);
+        return cinemas.stream().map(cinema -> cinemaMapper.toResponse(cinema, List.of())).toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<UUID> getAccessibleCinemaIdsByUserId(UUID userId, String role) {
+        if (HeaderNames.ROLE_MANAGER.equals(role)) {
+            return cinemaRepository.findManagedCinemaIds(userId);
+        }
+        if (HeaderNames.ROLE_STAFF.equals(role)) {
+            return cinemaRepository.findAssignedCinemaIds(userId, CinemaStatus.ACTIVE);
+        }
+        throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+
+    private Optional<Cinema> findActiveCinemaByStaffId(UUID staffId) {
         return cinemaStaffRepository.findByStaffId(staffId)
                 .filter(CinemaStaff::getActive)
                 .flatMap(staffLink -> cinemaRepository.findByIdAndIsDeletedFalse(staffLink.getCinemaId()))
-                .filter(this::isActiveCinema)
-                .map(this::mapCinemaToResponse)
-                .stream()
-                .toList();
+                .filter(this::isActiveCinema);
     }
 
     // Tim rap dang hoat dong, khong co thi tra loi business error.

@@ -1,0 +1,174 @@
+# Use after compose.prod.yaml and compose.loopback.yaml in a local project.
+x-watch-backend: &watch-backend
+  platform: linux/amd64
+  pull_policy: build
+
+x-watch-rebuild: &watch-rebuild
+  action: rebuild
+  ignore:
+    - target/
+
+x-watch-common: &watch-common
+  <<: *watch-rebuild
+  path: ./common-lib
+
+x-watch-parent: &watch-parent
+  action: rebuild
+  path: ./pom.xml
+
+services:
+  booking-service:
+    <<: *watch-backend
+    image: ${IMAGE_REPO:?Set IMAGE_REPO}/booking-service:local
+    build:
+      context: .
+      dockerfile: booking-service/Dockerfile
+    develop:
+      watch:
+        - <<: *watch-rebuild
+          path: ./booking-service
+        - *watch-common
+        - *watch-parent
+
+  cinema-service:
+    <<: *watch-backend
+    image: ${IMAGE_REPO:?Set IMAGE_REPO}/cinema-service:local
+    build:
+      context: .
+      dockerfile: cinema-service/Dockerfile
+    develop:
+      watch:
+        - <<: *watch-rebuild
+          path: ./cinema-service
+        - *watch-common
+        - *watch-parent
+
+  email-service:
+    <<: *watch-backend
+    image: ${IMAGE_REPO:?Set IMAGE_REPO}/email-service:local
+    build:
+      context: .
+      dockerfile: email-service/Dockerfile
+    develop:
+      watch:
+        - <<: *watch-rebuild
+          path: ./email-service
+        - *watch-common
+        - *watch-parent
+
+  film-service:
+    <<: *watch-backend
+    image: ${IMAGE_REPO:?Set IMAGE_REPO}/film-service:local
+    build:
+      context: .
+      dockerfile: film-service/Dockerfile
+    develop:
+      watch:
+        - <<: *watch-rebuild
+          path: ./film-service
+        - *watch-common
+        - *watch-parent
+
+  hall-service:
+    <<: *watch-backend
+    image: ${IMAGE_REPO:?Set IMAGE_REPO}/hall-service:local
+    build:
+      context: .
+      dockerfile: hall-service/Dockerfile
+    develop:
+      watch:
+        - <<: *watch-rebuild
+          path: ./hall-service
+        - *watch-common
+        - *watch-parent
+
+  identity-service:
+    <<: *watch-backend
+    image: ${IMAGE_REPO:?Set IMAGE_REPO}/identity-service:local
+    build:
+      context: .
+      dockerfile: identity-service/Dockerfile
+    develop:
+      watch:
+        - <<: *watch-rebuild
+          path: ./identity-service
+        - *watch-common
+        - *watch-parent
+
+  payment-service:
+    <<: *watch-backend
+    image: ${IMAGE_REPO:?Set IMAGE_REPO}/payment-service:local
+    build:
+      context: .
+      dockerfile: payment-service/Dockerfile
+    develop:
+      watch:
+        - <<: *watch-rebuild
+          path: ./payment-service
+        - *watch-common
+        - *watch-parent
+
+  review-service:
+    <<: *watch-backend
+    image: ${IMAGE_REPO:?Set IMAGE_REPO}/review-service:local
+    build:
+      context: .
+      dockerfile: review-service/Dockerfile
+    develop:
+      watch:
+        - <<: *watch-rebuild
+          path: ./review-service
+        - *watch-common
+        - *watch-parent
+
+  seat-service:
+    <<: *watch-backend
+    image: ${IMAGE_REPO:?Set IMAGE_REPO}/seat-service:local
+    build:
+      context: .
+      dockerfile: seat-service/Dockerfile
+    develop:
+      watch:
+        - <<: *watch-rebuild
+          path: ./seat-service
+        - *watch-common
+        - *watch-parent
+
+  showtime-service:
+    <<: *watch-backend
+    image: ${IMAGE_REPO:?Set IMAGE_REPO}/showtime-service:local
+    build:
+      context: .
+      dockerfile: showtime-service/Dockerfile
+    develop:
+      watch:
+        - <<: *watch-rebuild
+          path: ./showtime-service
+        - *watch-common
+        - *watch-parent
+
+  upload-service:
+    <<: *watch-backend
+    image: ${IMAGE_REPO:?Set IMAGE_REPO}/upload-service:local
+    build:
+      context: .
+      dockerfile: upload-service/Dockerfile
+    develop:
+      watch:
+        - <<: *watch-rebuild
+          path: ./upload-service
+        - *watch-common
+        - *watch-parent
+
+  user-service:
+    <<: *watch-backend
+    image: ${IMAGE_REPO:?Set IMAGE_REPO}/user-service:local
+    build:
+      context: .
+      dockerfile: user-service/Dockerfile
+    develop:
+      watch:
+        - <<: *watch-rebuild
+          path: ./user-service
+        - *watch-common
+        - *watch-parent

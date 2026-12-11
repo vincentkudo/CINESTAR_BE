@@ -72,7 +72,7 @@ public class PaymentTransaction {
     @Column(name = "completed_by_role", length = 20)
     private String completedByRole;
 
-    @Column(name = "checkout_url", nullable = false, length = 255)
+    @Column(name = "checkout_url", nullable = false, length = 2048)
     private String payUrl;
 
     @Column(name = "checkout_payload_json", columnDefinition = "text")

@@ -250,6 +250,17 @@ static_resources:
                               "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
                               disabled: true
                         - match:
+                            path: /api/payments/webhooks/vnpay
+                            headers:
+                              - name: ':method'
+                                exact_match: GET
+                          route:
+                            cluster: payment-service
+                          typed_per_filter_config:
+                            envoy.filters.http.ext_authz:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
+                              disabled: true
+                        - match:
                             path: /api/payments/webhooks/momo
                           route:
                             cluster: payment-service
@@ -655,6 +666,17 @@ static_resources:
                           route:
                             cluster: payment-service
                             timeout: 30s
+                          typed_per_filter_config:
+                            envoy.filters.http.ext_authz:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
+                              disabled: true
+                        - match:
+                            path: /api/payments/webhooks/vnpay
+                            headers:
+                              - name: ':method'
+                                exact_match: GET
+                          route:
+                            cluster: payment-service
                           typed_per_filter_config:
                             envoy.filters.http.ext_authz:
                               "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute

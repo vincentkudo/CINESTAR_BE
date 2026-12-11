@@ -54,6 +54,8 @@ public interface PaymentSessionService {
 
     WebhookProcessingResult handleMomoWebhook(MomoIpnRequest request);
 
+    Map<String, String> handleVnpayIpn(Map<String, String> fields);
+
     void expireDueSessions();
 
     record WebhookProcessingResult(HttpStatus status, Map<String, Object> body) {

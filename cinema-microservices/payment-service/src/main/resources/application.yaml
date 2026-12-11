@@ -67,6 +67,12 @@ momo:
   request-type: ${MOMO_REQUEST_TYPE:captureWallet}
   lang: ${MOMO_LANG:vi}
 
+vnpay:
+  pay-url: ${VNPAY_PAY_URL:https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}
+  tmn-code: ${VNPAY_TMN_CODE:}
+  hash-secret: ${VNPAY_HASH_SECRET:}
+  return-url: ${VNPAY_RETURN_URL:http://localhost:5173/booking/result}
+
 payment:
   expiration-scheduler-delay-ms: ${PAYMENT_EXPIRATION_SCHEDULER_DELAY_MS:60000}
   loyalty-outbox:

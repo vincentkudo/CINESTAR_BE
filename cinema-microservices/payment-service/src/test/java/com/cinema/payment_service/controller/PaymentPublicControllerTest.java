@@ -32,7 +32,7 @@ class PaymentPublicControllerTest {
         when(paymentSessionService.handleMomoReturn(any(MomoIpnRequest.class)))
                 .thenReturn(new PaymentSessionService.WebhookProcessingResult(
                         HttpStatus.NO_CONTENT,
-                        Map.of("success", true)));
+                        Map.of("success", true, "paid", true)));
 
         String body = controller.paymentResult(Map.of(
                         "orderId", "PAY-1",
@@ -40,7 +40,7 @@ class PaymentPublicControllerTest {
                 .getBody();
 
         verify(paymentSessionService).handleMomoReturn(any(MomoIpnRequest.class));
-        assertTrue(body.contains("Payment completed."));
+        assertTrue(body.contains("Thanh toán thành công. Đang xác nhận vé."));
         assertTrue(body.contains("You can close this page"));
     }
 
@@ -56,6 +56,6 @@ class PaymentPublicControllerTest {
         String body = controller.paymentResult(query).getBody();
 
         verify(paymentSessionService).handleMomoReturn(any(MomoIpnRequest.class));
-        assertTrue(body.contains("Payment completed."));
+        assertTrue(body.contains("Đang kiểm tra kết quả thanh toán."));
     }
 }

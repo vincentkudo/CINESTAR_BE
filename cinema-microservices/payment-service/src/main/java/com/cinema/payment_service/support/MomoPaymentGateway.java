@@ -4,6 +4,7 @@ import com.cinema.exception.BusinessException;
 import com.cinema.exception.ErrorCode;
 import com.cinema.payment_service.config.MomoGatewayProperties;
 import com.cinema.payment_service.dto.momo.MomoCreatePaymentResponse;
+import com.cinema.payment_service.dto.momo.MomoIpnRequest;
 import com.cinema.payment_service.entity.PaymentTransaction;
 import com.cinema.payment_service.grpc.BookingGrpcClient.BookingPaymentContext;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -28,13 +29,22 @@ import java.util.Map;
 @Component
 @RequiredArgsConstructor
 @Slf4j
-public class MomoPaymentGatewayClient {
+public class MomoPaymentGateway implements PaymentGateway {
 
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);
 
     private final MomoGatewayProperties properties;
     private final ObjectMapper objectMapper;
     private HttpClient httpClient;
+
+    @Override
+    public String paymentMethod() { return "MOMO_QR"; }
+
+    @Override
+    public Checkout openCheckout(PaymentTransaction transaction, BookingPaymentContext booking, String clientIp) {
+        MomoCheckoutResult result = createCheckout(transaction, booking);
+        return new Checkout(result.payUrl(), result.requestPayloadJson(), result.responsePayloadJson());
+    }
 
     @PostConstruct
     void init() {
@@ -47,6 +57,7 @@ public class MomoPaymentGatewayClient {
         if (transaction == null || bookingContext == null) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
+        properties.validate();
 
         Map<String, Object> requestFields = buildRequestFields(transaction, bookingContext);
         String orderId = asString(requestFields.get("orderId"));
@@ -113,6 +124,54 @@ public class MomoPaymentGatewayClient {
             return 0L;
         }
         return amount.setScale(0, java.math.RoundingMode.HALF_UP).longValue();
+    }
+
+    public boolean verifyNotification(MomoIpnRequest request) {
+        if (request == null || request.signature() == null
+                || !request.signature().matches("[0-9a-fA-F]{64}")
+                || !StringUtils.hasText(properties.getAccessKey())
+                || !StringUtils.hasText(properties.getSecretKey())) {
+            return false;
+        }
+        String expected = hmacSha256Hex(buildMomoSignatureBase(request), properties.getSecretKey());
+        return java.security.MessageDigest.isEqual(java.util.HexFormat.of().parseHex(expected),
+                java.util.HexFormat.of().parseHex(request.signature()));
+    }
+
+    public GatewayPaymentNotification decodeNotification(MomoIpnRequest request) {
+        String reference = request.orderId();
+        String providerRef = request.transId() == null ? reference : request.transId().toString();
+        String eventKey = asString(request.resultCode()) + "|" + reference.trim() + "|"
+                + asString(request.requestId()).trim() + "|" + asString(request.transId());
+        boolean paid = request.resultCode() != null && (request.resultCode() == 0 || request.resultCode() == 9000);
+        var paidAt = request.responseTime() == null ? java.time.LocalDateTime.now()
+                : java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(request.responseTime()),
+                        java.time.ZoneId.systemDefault());
+        return new GatewayPaymentNotification(paymentMethod(), reference, providerRef, eventKey,
+                request.amount() == null ? null : BigDecimal.valueOf(request.amount()), paidAt, paid,
+                "MOMO_RESULT_" + (request.resultCode() == null ? "UNKNOWN" : request.resultCode()));
+    }
+
+    private String buildMomoSignatureBase(MomoIpnRequest request) {
+        // Thứ tự field phải khớp tuyệt đối với spec của MoMo.
+        // Chỉ cần sai tên field, sai thứ tự hoặc sai giá trị trim là verify signature sẽ fail.
+        StringBuilder signed = new StringBuilder();
+        appendSignedField(signed, "accessKey", properties.getAccessKey());
+        appendSignedField(signed, "amount", request.amount() == null ? "" : String.valueOf(request.amount()));
+        appendSignedField(signed, "extraData", asString(request.extraData()).trim());
+        appendSignedField(signed, "message", asString(request.message()).trim());
+        appendSignedField(signed, "orderId", asString(request.orderId()).trim());
+        appendSignedField(signed, "orderInfo", asString(request.orderInfo()).trim());
+        appendSignedField(signed, "orderType", asString(request.orderType()).trim());
+        appendSignedField(signed, "partnerCode", asString(request.partnerCode()).trim());
+        appendSignedField(signed, "payType", asString(request.payType()).trim());
+        appendSignedField(signed, "requestId", asString(request.requestId()).trim());
+        appendSignedField(signed, "responseTime",
+                request.responseTime() == null ? "" : String.valueOf(request.responseTime()));
+        appendSignedField(signed, "resultCode",
+                request.resultCode() == null ? "" : String.valueOf(request.resultCode()));
+        appendSignedField(signed, "transId", request.transId() == null ? "" : String.valueOf(request.transId()));
+        return signed.toString();
     }
 
     private String sign(Map<String, Object> fields) {

@@ -15,6 +15,8 @@ import com.cinema.payment_service.dto.momo.MomoIpnRequest;
 import com.cinema.dto.request.PageRequest;
 import com.cinema.dto.response.ActionMessageResponse;
 import com.cinema.dto.response.PageResponse;
+import com.cinema.payment_service.support.GatewayPaymentNotification;
+import com.cinema.payment_service.support.GatewayPaymentNotification.Outcome;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import java.util.Map;
@@ -55,6 +57,8 @@ public interface PaymentSessionService {
     WebhookProcessingResult handleMomoWebhook(MomoIpnRequest request);
 
     Map<String, String> handleVnpayIpn(Map<String, String> fields);
+
+    Outcome applyGatewayNotification(GatewayPaymentNotification notice);
 
     void expireDueSessions();
 

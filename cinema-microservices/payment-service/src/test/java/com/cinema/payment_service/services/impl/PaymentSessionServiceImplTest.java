@@ -34,6 +34,7 @@ import com.cinema.payment_service.services.PaymentSessionService;
 import com.cinema.payment_service.services.PaymentCustomerRankSettlementOutboxService;
 import com.cinema.payment_service.services.PaymentLoyaltyOutboxService;
 import com.cinema.payment_service.support.VnpayPaymentGateway;
+import com.cinema.payment_service.vnpay.VnpayReconciliationRepository;
 import com.cinema.payment_service.support.MomoPaymentGateway;
 import com.cinema.payment_service.support.PaymentGateway;
 import com.cinema.payment_service.messaging.PaymentSucceededOutboxRepository;
@@ -183,7 +184,7 @@ class PaymentSessionServiceImplTest {
     @BeforeEach
     void setUpUserRankDefaults() {
         var vnpayAdapter = new VnpayPaymentGateway(java.net.URI.create("https://sandbox.vnpayment.vn/paymentv2/vpcpay.html"),
-                "TEST", "test-secret", java.net.URI.create("https://example.test/booking/result"));
+                "TEST", "test-secret", java.net.URI.create("https://example.test/booking/result"), org.mockito.Mockito.mock(VnpayReconciliationRepository.class));
         lenient().when(vnpayPaymentGateway.decodeNotification(any()))
                 .thenAnswer(invocation -> vnpayAdapter.decodeNotification(invocation.getArgument(0)));
         lenient().when(vnpayPaymentGateway.acknowledge(any()))

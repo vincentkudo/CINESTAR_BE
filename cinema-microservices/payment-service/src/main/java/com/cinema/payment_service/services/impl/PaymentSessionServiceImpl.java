@@ -209,7 +209,11 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
                 ? buildInvoiceNumber(bookingContext.bookingId()) : invoiceNumber);
         transaction.setCheckoutRequestFingerprint(fingerprint);
         transaction.setStatus(PaymentTransactionStatus.PENDING);
-        transaction.setExpiresAt(bookingContext.reservedUntil());
+        LocalDateTime holdUntil = bookingContext.reservedUntil();
+        if (holdUntil == null || !holdUntil.minusMinutes(1).isAfter(LocalDateTime.now())) {
+            throw new BusinessException(ErrorCode.BOOKING_EXPIRED);
+        }
+        transaction.setExpiresAt(holdUntil.minusMinutes(1));
 
         List<PromotionQuote> appliedPromotions = applyPromotionIfNeeded(
                 transaction,
@@ -232,6 +236,7 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
         transaction.setCheckoutPayloadJson(checkout.requestPayloadJson());
         transaction.setResponsePayloadJson(checkout.responsePayloadJson());
         PaymentTransaction savedTransaction = paymentTransactionRepository.saveAndFlush(transaction);
+        vnpayPaymentGateway.scheduleReconciliation(savedTransaction);
         savePromotionSnapshots(savedTransaction, appliedPromotions);
         return ActionMessageResponse.builder()
                 .message(SuccessMessage.PAYMENT_SESSION_CREATED.getMessage())
@@ -629,10 +634,14 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
         return vnpayPaymentGateway.acknowledge(applyGatewayNotification(notice));
     }
 
-    private Outcome applyGatewayNotification(GatewayPaymentNotification notice) {
+    @Override
+    @Transactional
+    public Outcome applyGatewayNotification(GatewayPaymentNotification notice) {
         String reference = notice.orderReference();
         UUID bookingId = paymentTransactionRepository.findBookingIdByOrderInvoiceNumber(reference).orElse(null);
-        if (bookingId == null) return Outcome.ORDER_NOT_FOUND;
+        if (bookingId == null) {
+            return Outcome.ORDER_NOT_FOUND;
+        }
         paymentTransactionRepository.lockCheckout(bookingId);
         PaymentTransaction transaction = paymentTransactionRepository.findLockedByOrderInvoiceNumber(reference)
                 .orElse(null);
@@ -651,7 +660,8 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
         }
         if (notice.paid()) {
             recordGatewayPayment(transaction, notice.providerReference(), notice.paidAt(), notice.eventKey());
-        } else if (status == PaymentTransactionStatus.PENDING) {
+        } else if (status == PaymentTransactionStatus.PENDING
+                || (status == PaymentTransactionStatus.EXPIRED && "VNPAY".equals(notice.paymentMethod()))) {
             transaction.setStatus(PaymentTransactionStatus.FAILED);
             transaction.setFailureReason(notice.failureReason());
             markWebhookMeta(transaction, notice.eventKey());

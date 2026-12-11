@@ -106,7 +106,7 @@ public class BookingServiceImpl implements BookingService {
     private final PaymentGrpcClient paymentGrpcClient;
     private final IdentityGrpcClient identityGrpcClient;
 
-    @Value("${booking.seat-lock-minutes:5}")
+    @Value("${booking.seat-lock-minutes:6}")
     private long seatLockMinutes;
 
     @Override

@@ -14,6 +14,22 @@
 - Nếu bạn là AI agent: ưu tiên đọc phần "Sổ tay tác nghiệp AI" ở cuối trước khi sửa code.
 - Nếu bạn sửa liên service: luôn kiểm tra mục gRPC Contracts + Compose/Envoy.
 
+## Thiết kế tìm kiếm phim
+
+- [Tìm kiếm danh mục phim bằng Elasticsearch](ADR-FILM-SEARCH.md) mô tả luồng đọc, đồng bộ từ PostgreSQL, phân trang, phạm vi suất chiếu và cách chuyển lưu lượng.
+- `film-service` bật đồng bộ bằng `FILM_SEARCH_ENABLED=true`. Đặt `FILM_SEARCH_READ_ENABLED=false` để chỉ backfill và đồng bộ trong lúc kiểm tra, hoặc để quay về PostgreSQL khi cần. Biến `FILM_SEARCH_CURSOR_KEY` nhận khóa ngẫu nhiên Base64 từ 32 byte trở lên. Giữ cùng khóa giữa các bản sao của service.
+- Kafka dùng topic `cinestar.film.search`, được khai báo qua Kafka Admin của service. Outbox PostgreSQL giữ revision theo phim, bao gồm ảnh và thay đổi liên kết thể loại, diễn viên. Frontend tải lại trang đầu khi cursor của phiên tìm kiếm đã hết hạn.
+- Khi nâng index, cấu hình `FILM_SEARCH_INDEX` với tên version mới và dùng một thế hệ worker tại một thời điểm. Sau khi backfill và xử lý hết backlog ban đầu, worker chuyển alias đọc. Cần lưu bền dữ liệu Elasticsearch và Kafka khi đưa vào Production.
+- `FILM_SERVICE_IMAGE_TAG` cho phép cập nhật riêng image `film-service`. Mặc định service dùng cùng `IMAGE_TAG` với stack hiện có. Cấu hình `FILM_SEARCH_URL` trỏ vào Elasticsearch nội bộ và cấp API key phù hợp cho việc tạo index, quản lý alias, lập chỉ mục và đọc.
+- Bản local ngày 2026-12-06 dùng PostgreSQL 16, Kafka 4.1.2 và Elasticsearch 8.19.26. Backfill từ `Database/film_db.dump` xử lý 468 bản ghi, gồm 60 phim chưa bị xóa và 408 phim đã xóa mềm. Đã kiểm tra tìm tiếng Việt, phân trang hai chiều, tạo/sửa poster/xóa một phim test và fallback PostgreSQL khi Elasticsearch dừng. Bộ đếm quét bảng `films` giữ nguyên qua 10 yêu cầu tìm bằng Elasticsearch. Các truy vấn ngoài tập bộ lọc hiện được hỗ trợ như lọc diễn viên và thể loại tiếp tục qua PostgreSQL.
+
+## Changelog ngắn (2026-12-05 - cổng Compose trên localhost)
+
+- `compose.loopback.yaml` bổ sung cấu hình chạy cùng `compose.prod.yaml`. RabbitMQ của CinemaStar dùng cổng `127.0.0.1:25673` cho AMQP, `127.0.0.1:25674` cho giao diện quản trị và tên container do Compose sinh. Các service kết nối qua `rabbitmq:5672`, nên có thể chạy song song với RabbitMQ dùng cổng `5672` và `15672` trên host.
+- Envoy nhận HTTPS qua `127.0.0.1:8443`. PostgreSQL, Redis và Kafka giao tiếp qua network Compose.
+- Cấu hình loopback đặt `pull_policy: never` cho 12 backend, vì cấu hình production luôn yêu cầu pull. Workspace local dùng `IMAGE_REPO=cinemastar` và `IMAGE_TAG=local`. Các image hạ tầng dùng chính sách pull của Compose.
+- Đã xác minh cấu hình gộp mở đúng ba cổng loopback và Compose tạo đủ 12 container backend từ image local. Volume PostgreSQL có sẵn chỉ chứa một phần database hiện hành, nên một số service thoát khi kết nối. Dùng volume mới hoặc chuẩn bị bản sao dữ liệu trước khi chạy lại đầy đủ.
+
 ## Changelog ngắn (2026-07-10 - identity-service metaspace)
 
 - `payment-service` đã thêm validate riêng cho `loyaltyPointsUsed` khi tạo/preview payment session: nếu số điểm không phải bội số của `1000` thì trả `LOYALTY_POINTS_UNIT_INVALID` với message user-facing `Số điểm phải là bội số của 1000`.
@@ -2503,6 +2519,7 @@ Cập nhật kỹ thuật gần nhất: 03/07/2026.
 - `QUERY /api/films/customer/search` nhận truy vấn khách qua Envoy cho đúng phương thức và đường dẫn. Envoy bỏ header nhận diện người dùng ở nhánh khách. Nhánh có thông tin đăng nhập giữ xác thực và phạm vi rạp hiện có.
 - `FilmServiceImpl` giới hạn kết quả khách ở phim đang chiếu và sắp chiếu. Bộ lọc ngày chiếu, thể loại, diễn viên, đạo diễn và khoảng ngày phát hành vẫn được áp dụng.
 - Đã kiểm tra cú pháp cấu hình Envoy local và production. Cần cập nhật đồng thời cấu hình gateway và image film-service trên VPS trước khi danh mục công khai hoạt động.
+- Envoy cho phép khách dùng QUERY tại ba đường dẫn tìm diễn viên, đạo diễn và thể loại đã có. Image `dangbahien/film-service:2026-12-06-v1.0-snapshot-search.2` đã qua smoke test local với Elasticsearch và ba API danh sách qua gateway.
 
 ## Ngừng áp dụng mã giảm giá tại từng rạp (2026-12-07)
 

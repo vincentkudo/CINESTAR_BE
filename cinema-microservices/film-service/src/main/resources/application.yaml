@@ -64,3 +64,28 @@ server:
   port: ${SERVER_PORT:8092}
   http2:
     enabled: true
+
+spring.kafka:
+  bootstrap-servers: ${FILM_SEARCH_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+  producer:
+    acks: all
+    properties:
+      max.block.ms: 3000
+  consumer:
+    auto-offset-reset: earliest
+    enable-auto-commit: false
+    max-poll-records: 100
+  listener:
+    type: batch
+
+film.search:
+  enabled: ${FILM_SEARCH_ENABLED:false}
+  read-enabled: ${FILM_SEARCH_READ_ENABLED:true}
+  url: ${FILM_SEARCH_URL:http://localhost:9200}
+  api-key: ${FILM_SEARCH_API_KEY:}
+  cursor-key: ${FILM_SEARCH_CURSOR_KEY:}
+  index: ${FILM_SEARCH_INDEX:cinestar-films-v1}
+  topic: ${FILM_SEARCH_TOPIC:cinestar.film.search}
+  replicas: ${FILM_SEARCH_REPLICAS:0}
+  sync-delay-ms: ${FILM_SEARCH_SYNC_DELAY_MS:2000}
+  max-lag-seconds: ${FILM_SEARCH_MAX_LAG_SECONDS:30}

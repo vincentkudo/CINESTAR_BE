@@ -99,7 +99,7 @@ services:
     mem_limit: 576m
 
   film-service:
-    image: ${IMAGE_REPO}/film-service:${IMAGE_TAG:-dev}
+    image: ${IMAGE_REPO}/film-service:${FILM_SERVICE_IMAGE_TAG:-${IMAGE_TAG:-dev}}
     pull_policy: always
     environment:
       TZ: Asia/Ho_Chi_Minh
@@ -128,6 +128,14 @@ services:
       SHOWTIME_GRPC_PORT: 9194
       REVIEW_GRPC_HOST: review-service
       REVIEW_GRPC_PORT: 9198
+      FILM_SEARCH_ENABLED: ${FILM_SEARCH_ENABLED:-false}
+      FILM_SEARCH_READ_ENABLED: ${FILM_SEARCH_READ_ENABLED:-true}
+      FILM_SEARCH_URL: ${FILM_SEARCH_URL:-http://elasticsearch:9200}
+      FILM_SEARCH_API_KEY: ${FILM_SEARCH_API_KEY:-}
+      FILM_SEARCH_CURSOR_KEY: ${FILM_SEARCH_CURSOR_KEY:-}
+      FILM_SEARCH_INDEX: ${FILM_SEARCH_INDEX:-cinestar-films-v1}
+      FILM_SEARCH_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      FILM_SEARCH_REPLICAS: ${FILM_SEARCH_REPLICAS:-0}
       GRPC_SERVER_PORT: 9192
       SERVER_PORT: 8092
     expose:

@@ -7,6 +7,7 @@ import org.springframework.http.HttpStatus;
 @Getter
 @AllArgsConstructor
 public enum ErrorCode {
+        FILM_SEARCH_CURSOR_EXPIRED("FILM_SEARCH_CURSOR_EXPIRED", "Phiên tìm kiếm đã hết hạn. Vui lòng tải lại danh sách phim.", HttpStatus.BAD_REQUEST),
         VALIDATION_ERROR("9001", "Validation error", HttpStatus.BAD_REQUEST),
         NOT_FOUND("9002", "Resource not found", HttpStatus.NOT_FOUND),
         UNAUTHORIZED("9003", "Unauthorized", HttpStatus.UNAUTHORIZED),

@@ -20,6 +20,7 @@ import com.cinema.film_service.repository.FilmRepositoryImpl;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.BeforeEach;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -73,6 +74,14 @@ class FilmServiceImplTest {
 
     @InjectMocks
     private FilmServiceImpl filmService;
+
+    @BeforeEach
+    void invokeSearchInPlaceOfTransactionProxy() {
+        org.mockito.Mockito.lenient().when(filmRepositoryImpl.readPage(any())).thenAnswer(invocation -> {
+            java.util.function.Supplier<?> search = invocation.getArgument(0);
+            return search.get();
+        });
+    }
 
     @Test
     void searchDirectors_shouldDeduplicateSortAndPaginate() {

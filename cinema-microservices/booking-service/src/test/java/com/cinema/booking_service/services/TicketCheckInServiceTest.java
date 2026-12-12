@@ -85,7 +85,7 @@ class TicketCheckInServiceTest {
         var tickets = service.getMyTickets(booking.getId(), booking.getUserId());
         assertEquals(1, tickets.size());
         assertEquals("CHECKED_IN", tickets.get(0).status());
-        assertNull(tickets.get(0).qrCode());
+        assertEquals(token, tickets.get(0).qrCode());
     }
 
     @Test

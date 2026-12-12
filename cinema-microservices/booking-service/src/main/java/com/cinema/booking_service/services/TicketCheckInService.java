@@ -89,14 +89,11 @@ public class TicketCheckInService {
 
         String seatsLabel = seatCodes(bookingSeats);
         Instant lastCheckIn = lastCheckIn(bookingSeats);
-        List<BookingSeatItem> remaining = bookingSeats.stream()
-                .filter(seat -> seat.getCheckedInAt() == null)
-                .toList();
-        if (remaining.isEmpty()) {
-            return List.of(new CustomerTicket(seatsLabel, null, "CHECKED_IN", lastCheckIn));
+        String status = "NOT_CHECKED_IN";
+        if (lastCheckIn != null) {
+            boolean allCheckedIn = bookingSeats.stream().allMatch(seat -> seat.getCheckedInAt() != null);
+            status = allCheckedIn ? "CHECKED_IN" : "PARTIALLY_CHECKED_IN";
         }
-
-        String status = lastCheckIn != null ? "PARTIALLY_CHECKED_IN" : "NOT_CHECKED_IN";
         return List.of(new CustomerTicket(seatsLabel, issueOrRead(booking), status, lastCheckIn));
     }
 

@@ -78,6 +78,7 @@ public class UploadController extends BaseController {
             @PathVariable int index,
             HttpServletRequest request) {
         requireVideoUploader(request);
+        uploadService.validateVideoUploadAccess(sessionId, request);
         if (!videoUploadAdmission.tryStart(sessionId)) {
             return retryLater();
         }

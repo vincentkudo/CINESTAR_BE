@@ -47,10 +47,14 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -175,16 +179,15 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
 
         Path stagedChunk = null;
         long receiveStarted = System.nanoTime();
-        try {
+        MessageDigest digest = sha256();
+        try (InputStream input = new DigestInputStream(request.getInputStream(), digest)) {
             Path assembled = sessionDir.resolve(ASSEMBLED_VIDEO);
             long copiedBytes;
             if (Files.exists(assembled)) {
-                copiedBytes = streamPositionedChunk(session, chunkIndex, request, assembled);
+                copiedBytes = streamPositionedChunk(session, chunkIndex, contentLength, input, assembled);
             } else {
                 stagedChunk = Files.createTempFile(sessionDir, chunkIndex + "-", ".incoming");
-                try (InputStream inputStream = request.getInputStream()) {
-                    copiedBytes = Files.copy(inputStream, stagedChunk, StandardCopyOption.REPLACE_EXISTING);
-                }
+                copiedBytes = Files.copy(input, stagedChunk, StandardCopyOption.REPLACE_EXISTING);
             }
             if (copiedBytes <= 0) {
                 throw new BusinessException(ErrorCode.EMPTY_FILE);
@@ -194,9 +197,10 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
             }
             long receivedAt = System.nanoTime();
 
+            String checksum = HexFormat.of().formatHex(digest.digest());
             Path receivedFile = stagedChunk;
             return transactions.execute(status -> recordReceivedChunk(session, chunkIndex, chunkPath,
-                    receivedFile, copiedBytes, receiveStarted, receivedAt));
+                    receivedFile, copiedBytes, checksum, receiveStarted, receivedAt));
         } catch (IOException ex) {
             log.error("Failed to upload video chunk sessionId={} chunkIndex={}", sessionId, chunkIndex, ex);
             throw new BusinessException(ErrorCode.UPLOAD_FAILED);
@@ -208,12 +212,23 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
     }
 
     private VideoChunkUploadData recordReceivedChunk(VideoUploadSession session, int chunkIndex, Path chunkPath,
-            Path stagedChunk, long copiedBytes, long receiveStarted, long receivedAt) {
+            Path stagedChunk, long copiedBytes, String checksum, long receiveStarted, long receivedAt) {
         UUID sessionId = session.getId();
         VideoUploadSession current = videoUploadSessionRepository.findById(sessionId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.VIDEO_UPLOAD_SESSION_NOT_FOUND));
         entityManager.refresh(current, LockModeType.PESSIMISTIC_WRITE);
         validateVideoSessionActive(current);
+        var chunkId = new VideoUploadChunk.VideoUploadChunkId(sessionId, chunkIndex);
+        var existing = videoUploadChunkRepository.findById(chunkId).orElse(null);
+        if (existing != null && existing.isReceived()) {
+            if (!Objects.equals(existing.getChunkSize(), copiedBytes)
+                    || (existing.getChecksum() != null && !existing.getChecksum().equals(checksum))) {
+                throw new BusinessException(ErrorCode.VIDEO_UPLOAD_SESSION_INVALID_STATE);
+            }
+            int uploaded = current.getUploadedChunks();
+            return new VideoChunkUploadData(sessionId.toString(), chunkIndex, copiedBytes, uploaded,
+                    current.getTotalChunks(), calculateProgress(uploaded, current.getTotalChunks()));
+        }
         if (stagedChunk != null) {
             try {
                 Files.move(stagedChunk, chunkPath, StandardCopyOption.REPLACE_EXISTING);
@@ -224,7 +239,7 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
         }
         videoUploadChunkRepository.save(VideoUploadChunk.builder()
                 .sessionId(sessionId).chunkIndex(chunkIndex).chunkSize(copiedBytes)
-                .received(true).receivedAt(LocalDateTime.now()).build());
+                .received(true).checksum(checksum).receivedAt(LocalDateTime.now()).build());
         int uploaded = (int) videoUploadChunkRepository.countBySessionIdAndReceivedTrue(sessionId);
         current.setUploadedChunks(uploaded);
         current.setStatus(VideoUploadSessionStatus.UPLOADING);
@@ -260,27 +275,32 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
         }
     }
 
-    private long streamPositionedChunk(VideoUploadSession session, int chunkIndex, HttpServletRequest request,
-            Path assembled) throws IOException {
+    private long streamPositionedChunk(VideoUploadSession session, int chunkIndex, long contentLength,
+            InputStream input, Path assembled) throws IOException {
         long offset = (long) chunkIndex * session.getChunkSize();
         long expectedBytes = Math.min(session.getChunkSize(), session.getDeclaredSize() - offset);
-        long contentLength = request.getContentLengthLong();
         if (expectedBytes <= 0 || (contentLength >= 0 && contentLength != expectedBytes)) {
             throw new BusinessException(ErrorCode.UPLOAD_FAILED);
         }
 
         var chunkId = new VideoUploadChunk.VideoUploadChunkId(session.getId(), chunkIndex);
-        try (InputStream input = request.getInputStream()) {
-            if (videoUploadChunkRepository.existsById(chunkId)) {
-                copyExactChunk(input, OutputStream.nullOutputStream(), expectedBytes);
-            } else {
-                try (FileChannel file = FileChannel.open(assembled, StandardOpenOption.WRITE)) {
-                    file.position(offset);
-                    copyExactChunk(input, Channels.newOutputStream(file), expectedBytes);
-                }
+        if (videoUploadChunkRepository.existsById(chunkId)) {
+            copyExactChunk(input, OutputStream.nullOutputStream(), expectedBytes);
+        } else {
+            try (FileChannel file = FileChannel.open(assembled, StandardOpenOption.WRITE)) {
+                file.position(offset);
+                copyExactChunk(input, Channels.newOutputStream(file), expectedBytes);
             }
         }
         return expectedBytes;
+    }
+
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 is unavailable", ex);
+        }
     }
 
     private void copyExactChunk(InputStream input, OutputStream output, long expectedBytes) throws IOException {

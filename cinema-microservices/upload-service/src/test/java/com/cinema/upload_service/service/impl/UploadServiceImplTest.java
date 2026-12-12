@@ -288,6 +288,9 @@ class UploadServiceImplTest {
         when(videoUploadChunkRepository.existsById(any(VideoUploadChunk.VideoUploadChunkId.class)))
                 .thenAnswer(invocation -> received.containsKey(
                         invocation.<VideoUploadChunk.VideoUploadChunkId>getArgument(0).getChunkIndex()));
+        when(videoUploadChunkRepository.findById(any(VideoUploadChunk.VideoUploadChunkId.class)))
+                .thenAnswer(invocation -> Optional.ofNullable(received.get(
+                        invocation.<VideoUploadChunk.VideoUploadChunkId>getArgument(0).getChunkIndex())));
         when(videoUploadChunkRepository.save(any(VideoUploadChunk.class))).thenAnswer(invocation -> {
             VideoUploadChunk chunk = invocation.getArgument(0);
             received.put(chunk.getChunkIndex(), chunk);
@@ -304,8 +307,13 @@ class UploadServiceImplTest {
         uploadService.uploadVideoChunk(sessionId, 1, second);
         uploadService.uploadVideoChunk(sessionId, 0, first);
         MockHttpServletRequest duplicate = mockRequest("/chunk");
-        duplicate.setContent("RETRY!".getBytes());
+        duplicate.setContent("hello-".getBytes());
         uploadService.uploadVideoChunk(sessionId, 0, duplicate);
+        assertEquals(64, received.get(0).getChecksum().length());
+
+        MockHttpServletRequest conflicting = mockRequest("/chunk");
+        conflicting.setContent("RETRY!".getBytes());
+        assertThrows(BusinessException.class, () -> uploadService.uploadVideoChunk(sessionId, 0, conflicting));
         assertTrue(Files.notExists(sessionDir.resolve("0.part")));
         assertEquals("hello-world", Files.readString(sessionDir.resolve("assembled.part")));
 

@@ -183,6 +183,10 @@ static_resources:
                         - match:
                             safe_regex:
                               regex: "^/api/films/[^/]+/reviews/search$"
+                            headers:
+                              - name: ":method"
+                                string_match:
+                                  exact: QUERY
                           route:
                             cluster: review-service
                             timeout: 30s
@@ -193,6 +197,10 @@ static_resources:
                         - match:
                             safe_regex:
                               regex: "^/api/reviews/[^/]+/comments/search$"
+                            headers:
+                              - name: ":method"
+                                string_match:
+                                  exact: QUERY
                           route:
                             cluster: review-service
                             timeout: 30s
@@ -203,6 +211,10 @@ static_resources:
                         - match:
                             safe_regex:
                               regex: "^/api/comments/[^/]+/replies/search$"
+                            headers:
+                              - name: ":method"
+                                string_match:
+                                  exact: QUERY
                           route:
                             cluster: review-service
                             timeout: 30s

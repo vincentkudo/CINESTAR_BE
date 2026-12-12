@@ -75,7 +75,8 @@ public class TicketCheckInService {
         if (!isEnabled() || booking.getSeatItems().isEmpty()) return null;
         var ticket = new TicketQr(seatCodes(booking.getSeatItems()), issueOrRead(booking));
         return new TicketDetails(booking.getFilmTitle(), booking.getTicketCinemaName(),
-                booking.getTicketHallName(), booking.getShowtimeStartDateTime(), List.of(ticket));
+                booking.getTicketHallName(), booking.getShowtimeStartDateTime(),
+                booking.getShowtimeEndDateTime(), List.of(ticket));
     }
 
     @Transactional

@@ -79,9 +79,12 @@ public class EmailServiceImpl implements EmailService {
                 appendDetail(body, "Phim", details.filmTitle());
                 appendDetail(body, "Rạp", details.cinemaName());
                 appendDetail(body, "Phòng", details.hallName());
+                var showtimeFormat = DateTimeFormatter.ofPattern("HH:mm dd/MM/yyyy");
                 if (details.startsAt() != null) {
-                    appendDetail(body, "Suất chiếu", details.startsAt()
-                            .format(DateTimeFormatter.ofPattern("HH:mm dd/MM/yyyy")));
+                    appendDetail(body, "Bắt đầu", details.startsAt().format(showtimeFormat));
+                }
+                if (details.endsAt() != null) {
+                    appendDetail(body, "Dự kiến kết thúc", details.endsAt().format(showtimeFormat));
                 }
                 for (int i = 0; i < details.tickets().size(); i++) {
                     var ticket = details.tickets().get(i);

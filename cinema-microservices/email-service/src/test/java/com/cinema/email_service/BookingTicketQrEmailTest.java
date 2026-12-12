@@ -25,6 +25,7 @@ import java.util.Properties;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -40,7 +41,8 @@ class BookingTicketQrEmailTest {
         ReflectionTestUtils.setField(service, "fromEmail", "tickets@example.test");
         ReflectionTestUtils.setField(service, "fromName", "CinemaStar");
 
-        var details = new TicketDetails("Phim thử", "Rạp thử", "Phòng 2", LocalDateTime.now(),
+        var startsAt = LocalDateTime.of(2026, 12, 12, 23, 30);
+        var details = new TicketDetails("Phim thử", "Rạp thử", "Phòng 2", startsAt, startsAt.plusHours(2),
                 List.of(new TicketQr("A3, A4", "a".repeat(32))));
         var event = new BookingConfirmedEvent(UUID.randomUUID(), UUID.randomUUID(), null, null,
                 UUID.randomUUID(), UUID.randomUUID(), BigDecimal.TEN, 0, 0, "guest@example.test",
@@ -49,9 +51,22 @@ class BookingTicketQrEmailTest {
         verify(sender).send(message);
 
         message.saveChanges();
+        assertTrue(readHtml(message).contains("Dự kiến kết thúc: 01:30 13/12/2026"));
         List<String> decoded = new ArrayList<>();
         decodeImages(message, decoded);
         assertEquals(List.of("a".repeat(32)), decoded);
+    }
+
+    private String readHtml(Part part) throws Exception {
+        if (part.isMimeType("text/html")) return (String) part.getContent();
+        if (part.isMimeType("multipart/*")) {
+            Multipart multipart = (Multipart) part.getContent();
+            for (int i = 0; i < multipart.getCount(); i++) {
+                String html = readHtml(multipart.getBodyPart(i));
+                if (!html.isEmpty()) return html;
+            }
+        }
+        return "";
     }
 
     private void decodeImages(Part part, List<String> decoded) throws Exception {

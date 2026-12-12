@@ -21,8 +21,9 @@ public record BookingConfirmedEvent(
                 loyaltyPointsUsed, loyaltyPointsEarned, email, occurredAt, null);
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record TicketDetails(String filmTitle, String cinemaName, String hallName,
-                                LocalDateTime startsAt, List<TicketQr> tickets) {}
+                                LocalDateTime startsAt, LocalDateTime endsAt, List<TicketQr> tickets) {}
 
     public record TicketQr(String seatCode, String token) {}
     public static final String TOPIC = "booking.events.v1";

@@ -27,6 +27,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 import org.springframework.util.unit.DataSize;
 import org.springframework.web.multipart.MultipartFile;
@@ -34,8 +36,10 @@ import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -60,6 +64,7 @@ import java.util.stream.Collectors;
 public class UploadServiceImpl implements com.cinema.upload_service.service.UploadService {
 
     private static final Set<String> IMAGE_EXTENSIONS = Set.of("jpg", "jpeg", "png", "webp", "gif");
+    private static final String ASSEMBLED_VIDEO = "assembled.part";
     private static final Set<String> VIDEO_EXTENSIONS = Set.of("mp4", "mov", "avi", "mkv");
 
     private final UploadProperties uploadProperties;
@@ -119,6 +124,12 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
 
         long chunkSize = uploadProperties.getVideoChunkSize().toBytes();
         int totalChunks = (int) Math.ceil((double) requestBody.getSize() / chunkSize);
+        try {
+            Files.createFile(sessionDir.resolve(ASSEMBLED_VIDEO));
+        } catch (IOException ex) {
+            log.error("Failed to initialize video file sessionId={}", sessionId, ex);
+            throw new BusinessException(ErrorCode.UPLOAD_FAILED);
+        }
 
         VideoUploadSession session = VideoUploadSession.builder()
                 .id(sessionId)
@@ -150,7 +161,7 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
         validateChunkIndex(session, chunkIndex);
 
         long contentLength = request.getContentLengthLong();
-        long maxChunkSize = uploadProperties.getVideoChunkSize().toBytes();
+        long maxChunkSize = session.getChunkSize();
         if (contentLength > maxChunkSize) {
             throw new BusinessException(ErrorCode.FILE_TOO_LARGE);
         }
@@ -162,10 +173,15 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
         Path stagedChunk = null;
         long receiveStarted = System.nanoTime();
         try {
-            stagedChunk = Files.createTempFile(sessionDir, chunkIndex + "-", ".incoming");
+            Path assembled = sessionDir.resolve(ASSEMBLED_VIDEO);
             long copiedBytes;
-            try (InputStream inputStream = request.getInputStream()) {
-                copiedBytes = Files.copy(inputStream, stagedChunk, StandardCopyOption.REPLACE_EXISTING);
+            if (Files.exists(assembled)) {
+                copiedBytes = streamPositionedChunk(session, chunkIndex, request, assembled);
+            } else {
+                stagedChunk = Files.createTempFile(sessionDir, chunkIndex + "-", ".incoming");
+                try (InputStream inputStream = request.getInputStream()) {
+                    copiedBytes = Files.copy(inputStream, stagedChunk, StandardCopyOption.REPLACE_EXISTING);
+                }
             }
             if (copiedBytes <= 0) {
                 throw new BusinessException(ErrorCode.EMPTY_FILE);
@@ -177,7 +193,9 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
 
             entityManager.refresh(session, LockModeType.PESSIMISTIC_WRITE);
             validateVideoSessionActive(session);
-            Files.move(stagedChunk, chunkPath, StandardCopyOption.REPLACE_EXISTING);
+            if (stagedChunk != null) {
+                Files.move(stagedChunk, chunkPath, StandardCopyOption.REPLACE_EXISTING);
+            }
             VideoUploadChunk chunk = VideoUploadChunk.builder()
                     .sessionId(sessionId)
                     .chunkIndex(chunkIndex)
@@ -209,6 +227,52 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
             if (stagedChunk != null) {
                 deleteFileQuietly(stagedChunk);
             }
+        }
+    }
+
+    private long streamPositionedChunk(VideoUploadSession session, int chunkIndex, HttpServletRequest request,
+            Path assembled) throws IOException {
+        long offset = (long) chunkIndex * session.getChunkSize();
+        long expectedBytes = Math.min(session.getChunkSize(), session.getDeclaredSize() - offset);
+        long contentLength = request.getContentLengthLong();
+        if (expectedBytes <= 0 || (contentLength >= 0 && contentLength != expectedBytes)) {
+            throw new BusinessException(ErrorCode.UPLOAD_FAILED);
+        }
+
+        entityManager.createNativeQuery("""
+                select 1 from pg_advisory_xact_lock(hashtext(cast(:sessionId as text)), :chunkIndex)
+                """)
+                .setParameter("sessionId", session.getId())
+                .setParameter("chunkIndex", chunkIndex)
+                .getSingleResult();
+
+        var chunkId = new VideoUploadChunk.VideoUploadChunkId(session.getId(), chunkIndex);
+        try (InputStream input = request.getInputStream()) {
+            if (videoUploadChunkRepository.existsById(chunkId)) {
+                copyExactChunk(input, OutputStream.nullOutputStream(), expectedBytes);
+            } else {
+                try (FileChannel file = FileChannel.open(assembled, StandardOpenOption.WRITE)) {
+                    file.position(offset);
+                    copyExactChunk(input, Channels.newOutputStream(file), expectedBytes);
+                }
+            }
+        }
+        return expectedBytes;
+    }
+
+    private void copyExactChunk(InputStream input, OutputStream output, long expectedBytes) throws IOException {
+        byte[] buffer = new byte[64 * 1024];
+        long remaining = expectedBytes;
+        while (remaining > 0) {
+            int count = input.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+            if (count < 0) {
+                throw new BusinessException(ErrorCode.UPLOAD_FAILED);
+            }
+            output.write(buffer, 0, count);
+            remaining -= count;
+        }
+        if (input.read() != -1) {
+            throw new BusinessException(ErrorCode.FILE_TOO_LARGE);
         }
     }
 
@@ -254,28 +318,38 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
         Path finalPath = Paths.get(uploadProperties.getPublicRoot()).resolve(objectKey);
         ensureDirectory(finalPath.getParent());
 
-        try (FileChannel output = FileChannel.open(finalPath,
-                StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+        Path sessionDir = Paths.get(session.getTempDir());
+        Path assembled = sessionDir.resolve(ASSEMBLED_VIDEO);
+        boolean positionWritten = Files.exists(assembled);
+        try {
             long mergedSize = 0L;
-            for (int expectedIndex = 0; expectedIndex < session.getTotalChunks(); expectedIndex++) {
-                VideoUploadChunk chunk = chunks.get(expectedIndex);
-                if (!Objects.equals(chunk.getChunkIndex(), expectedIndex) || !chunk.isReceived()) {
+            for (int index = 0; index < chunks.size(); index++) {
+                VideoUploadChunk chunk = chunks.get(index);
+                if (!Objects.equals(chunk.getChunkIndex(), index) || !chunk.isReceived()) {
                     throw new BusinessException(ErrorCode.VIDEO_UPLOAD_INCOMPLETE);
                 }
-                Path chunkPath = Paths.get(session.getTempDir()).resolve(expectedIndex + ".part");
-                if (!Files.exists(chunkPath)) {
-                    throw new BusinessException(ErrorCode.VIDEO_UPLOAD_INCOMPLETE);
+                if (positionWritten) {
+                    long expectedSize = Math.min(session.getChunkSize(),
+                            session.getDeclaredSize() - (long) index * session.getChunkSize());
+                    if (!Objects.equals(chunk.getChunkSize(), expectedSize)) {
+                        throw new BusinessException(ErrorCode.VIDEO_UPLOAD_INCOMPLETE);
+                    }
                 }
-                mergedSize += appendChunk(chunkPath, output);
+                mergedSize += chunk.getChunkSize();
             }
-
-            long mergedAt = System.nanoTime();
             if (!Objects.equals(mergedSize, session.getDeclaredSize())) {
-                Files.deleteIfExists(finalPath);
-                session.setStatus(VideoUploadSessionStatus.FAILED);
-                videoUploadSessionRepository.save(session);
-                throw new BusinessException(ErrorCode.UPLOAD_FAILED);
+                throw new BusinessException(ErrorCode.VIDEO_UPLOAD_INCOMPLETE);
             }
+            if (positionWritten) {
+                if (Files.size(assembled) != mergedSize) {
+                    throw new BusinessException(ErrorCode.VIDEO_UPLOAD_INCOMPLETE);
+                }
+                publishAssembledVideo(assembled, finalPath);
+            } else {
+                mergeLegacyChunks(sessionDir, finalPath, chunks);
+            }
+            registerVideoCompletion(sessionDir, positionWritten ? assembled : null, finalPath);
+            long mergedAt = System.nanoTime();
 
             StoredFile storedFile = StoredFile.builder()
                     .id(UUID.randomUUID())
@@ -295,7 +369,6 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
 
             session.setStatus(VideoUploadSessionStatus.READY);
             videoUploadSessionRepository.save(session);
-            deleteDirectoryQuietly(Paths.get(session.getTempDir()));
 
             log.info("Video upload completed sessionId={} bytes={} mergeMs={} finalizeMs={}", sessionId, mergedSize,
                     TimeUnit.NANOSECONDS.toMillis(mergedAt - completionStarted),
@@ -308,6 +381,49 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
             log.error("Failed to complete video upload sessionId={}", sessionId, ex);
             throw new BusinessException(ErrorCode.UPLOAD_FAILED);
         }
+    }
+
+    private void publishAssembledVideo(Path assembled, Path finalPath) throws IOException {
+        try {
+            Files.move(assembled, finalPath, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException ex) {
+            Files.move(assembled, finalPath);
+        }
+    }
+
+    private void mergeLegacyChunks(Path sessionDir, Path finalPath, List<VideoUploadChunk> chunks)
+            throws IOException {
+        try (FileChannel output = FileChannel.open(finalPath, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+            for (VideoUploadChunk chunk : chunks) {
+                Path part = sessionDir.resolve(chunk.getChunkIndex() + ".part");
+                if (appendChunk(part, output) != chunk.getChunkSize()) {
+                    throw new IOException("Legacy chunk size mismatch");
+                }
+            }
+        }
+    }
+
+    private void registerVideoCompletion(Path sessionDir, Path assembled, Path finalPath) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            deleteDirectoryQuietly(sessionDir);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status == STATUS_COMMITTED) {
+                    deleteDirectoryQuietly(sessionDir);
+                } else if (status == STATUS_ROLLED_BACK && assembled != null) {
+                    try {
+                        publishAssembledVideo(finalPath, assembled);
+                    } catch (IOException ex) {
+                        log.error("Failed to restore staged video {}", assembled, ex);
+                    }
+                } else if (status == STATUS_ROLLED_BACK) {
+                    deleteFileQuietly(finalPath);
+                }
+            }
+        });
     }
 
     private long appendChunk(Path chunkPath, FileChannel output) throws IOException {

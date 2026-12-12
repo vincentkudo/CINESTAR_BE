@@ -12,6 +12,7 @@ import com.cinema.http.RequestAuthUtils;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import java.util.List;
+import java.util.Arrays;
 import java.util.Locale;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -30,6 +31,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 public class FilmImportController extends BaseController {
     private static final int PAGE_SIZE = 10;
+    private static final List<SourceOption> SOURCES = Arrays.stream(FilmImportSource.values())
+            .map(source -> new SourceOption(source.name(), source.getLabel())).toList();
     private final ImportedFilmRepository drafts;
     private final FilmService films;
     private final FilmImportJobs jobs;
@@ -54,7 +57,7 @@ public class FilmImportController extends BaseController {
         var result = drafts.searchPending(keyword.strip().toLowerCase(Locale.ROOT), source, PageRequest.of(Math.max(0, page), PAGE_SIZE,
                 Sort.by(Sort.Order.desc("importedAt"), Sort.Order.desc("id"))));
         return ok(SuccessMessage.FILMS_SEARCHED, new DraftPage(result.getContent(), result.hasNext(),
-                result.getTotalElements(), result.getTotalPages(), jobs.manualRun()));
+                result.getTotalElements(), result.getTotalPages(), jobs.manualRun(), SOURCES));
     }
 
     @PostMapping("/api/films/import-drafts/run")
@@ -98,5 +101,7 @@ public class FilmImportController extends BaseController {
     }
 
     public record DraftPage(List<ImportedFilm> items, boolean hasNext, long totalElements, int totalPages,
-                            FilmImportJobs.ManualRun manualRun) {}
+                            FilmImportJobs.ManualRun manualRun, List<SourceOption> sources) {}
+
+    public record SourceOption(String value, String label) {}
 }

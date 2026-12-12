@@ -9,25 +9,29 @@ import java.util.List;
 import java.util.Locale;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
+import lombok.Getter;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 
 enum FilmImportSource {
-    CINESTAR("cinestar.com.vn", List.of("/movie/showing/", "/movie/upcoming/"),
+    CINESTAR("Cinestar", "cinestar.com.vn", List.of("/movie/showing/", "/movie/upcoming/"),
             ".web-movie-box .info a.name", "/movie/[a-fA-F0-9-]{36}/?"),
-    CGV("www.cgv.vn", List.of("/default/movies/now-showing.html", "/default/movies/coming-soon-1.html"),
+    CGV("CGV", "www.cgv.vn", List.of("/default/movies/now-showing.html", "/default/movies/coming-soon-1.html"),
             ".film-lists .product-name a", "/default/[a-zA-Z0-9_-]+\\.html");
 
     private static final Pattern RATING_SUFFIX = Pattern.compile(
             "(?i)\\s*\\((?:T(?:0|13|16|18)|P|K|C|LT|PĐ|2D|3D)\\)\\s*$");
     private static final Pattern YOUTUBE_ID = Pattern.compile("[A-Za-z0-9_-]{11}");
+    @Getter
+    private final String label;
     private final String host;
     private final List<String> lists;
     private final String linkSelector;
     private final Pattern detailPath;
 
-    FilmImportSource(String host, List<String> lists, String linkSelector, String detailPath) {
+    FilmImportSource(String label, String host, List<String> lists, String linkSelector, String detailPath) {
+        this.label = label;
         this.host = host;
         this.lists = lists;
         this.linkSelector = linkSelector;

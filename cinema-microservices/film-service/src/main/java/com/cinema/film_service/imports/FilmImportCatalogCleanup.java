@@ -17,7 +17,7 @@ class FilmImportCatalogCleanup {
     private final FilmImportCatalog catalog;
     private final NamedParameterJdbcTemplate jdbc;
 
-    @Scheduled(cron = "${film.import.catalog-cleanup-cron:0 0 3 * * *}", zone = "Asia/Ho_Chi_Minh",
+    @Scheduled(cron = "${film.import.catalog-cleanup-cron:0 5 0 * * *}", zone = "Asia/Ho_Chi_Minh",
             scheduler = "filmImportScheduler")
     @Transactional
     public void removeOrphans() {

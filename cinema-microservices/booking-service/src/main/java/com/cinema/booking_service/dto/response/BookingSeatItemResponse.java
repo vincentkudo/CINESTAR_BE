@@ -5,6 +5,7 @@ import lombok.Builder;
 import lombok.Getter;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.UUID;
 
 @Getter
@@ -15,4 +16,5 @@ public class BookingSeatItemResponse {
     private String seatCode;
     private HallEnum.SeatType seatType;
     private BigDecimal seatPriceSnapshot;
+    private Instant checkedInAt;
 }

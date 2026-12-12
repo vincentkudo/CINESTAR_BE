@@ -5,6 +5,8 @@ import com.cinema.booking_service.entity.BookingSeatItem;
 import com.cinema.booking_service.enums.BookingStatus;
 import com.cinema.booking_service.enums.PaymentStatus;
 import com.cinema.booking_service.grpc.CinemaGrpcClient;
+import com.cinema.booking_service.grpc.HallGrpcClient;
+import com.cinema.booking_service.grpc.ShowtimeGrpcClient;
 import com.cinema.booking_service.repository.BookingRepository;
 import com.cinema.booking_service.repository.BookingSeatItemRepository;
 import com.cinema.exception.BusinessException;
@@ -26,6 +28,7 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.Objects;
@@ -43,14 +46,18 @@ public class TicketCheckInService {
     private final BookingRepository bookings;
     private final BookingSeatItemRepository seats;
     private final CinemaGrpcClient cinemas;
+    private final ShowtimeGrpcClient showtimes;
+    private final HallGrpcClient halls;
     private final SecretKeySpec encryptionKey;
 
     public TicketCheckInService(BookingRepository bookings, BookingSeatItemRepository seats,
-            CinemaGrpcClient cinemas,
+            CinemaGrpcClient cinemas, ShowtimeGrpcClient showtimes, HallGrpcClient halls,
             @Value("${cinema.tickets.encryption-key:}") String key) {
         this.bookings = bookings;
         this.seats = seats;
         this.cinemas = cinemas;
+        this.showtimes = showtimes;
+        this.halls = halls;
         byte[] decoded = key.isBlank() ? null : Base64.getDecoder().decode(key);
         if (decoded != null && decoded.length != 32) {
             throw new IllegalArgumentException("Ticket encryption key must contain 32 bytes");
@@ -146,8 +153,35 @@ public class TicketCheckInService {
     }
 
     private ScanResult result(String status, Booking booking, List<BookingSeatItem> bookingSeats) {
-        return new ScanResult(status, booking.getFilmTitle(), booking.getTicketHallName(),
-                seatCodes(bookingSeats), lastCheckIn(bookingSeats));
+        String cinemaName = booking.getTicketCinemaName();
+        String hallName = booking.getTicketHallName();
+        LocalDateTime startsAt = booking.getShowtimeStartDateTime();
+        LocalDateTime endsAt = booking.getShowtimeEndDateTime();
+
+        // Older bookings may not have venue snapshots.
+        try {
+            if (cinemaName == null && booking.getCinemaId() != null) {
+                cinemaName = cinemas.getCinemaById(booking.getCinemaId()).name();
+            }
+        } catch (BusinessException ignored) {
+            // Check-in is recorded even when a display name is unavailable.
+        }
+
+        if (booking.getShowtimeId() != null && (hallName == null || startsAt == null || endsAt == null)) {
+            try {
+                var showtime = showtimes.getShowtimeById(booking.getShowtimeId());
+                if (startsAt == null) startsAt = showtime.getStartDateTime();
+                if (endsAt == null) endsAt = showtime.getEndDateTime();
+                if (hallName == null && showtime.getHallId() != null) {
+                    hallName = halls.getHallById(showtime.getHallId()).name();
+                }
+            } catch (BusinessException ignored) {
+                // Existing booking snapshots still describe the scan.
+            }
+        }
+
+        return new ScanResult(status, booking.getFilmTitle(), cinemaName, hallName, startsAt,
+                endsAt, seatCodes(bookingSeats), lastCheckIn(bookingSeats));
     }
 
     private String seatCodes(List<BookingSeatItem> bookingSeats) {
@@ -207,9 +241,11 @@ public class TicketCheckInService {
     public record ScanRequest(@Pattern(regexp = "[A-Za-z0-9_-]{32}") @NotNull String qrCode,
                               @NotNull UUID requestId) {}
     public record CustomerTicket(String seatCode, String qrCode, String status, Instant checkedInAt) {}
-    public record ScanResult(String status, String filmTitle, String hallName, String seatCode, Instant checkedInAt) {
+    public record ScanResult(String status, String filmTitle, String cinemaName, String hallName,
+                             LocalDateTime showtimeStartDateTime, LocalDateTime showtimeEndDateTime,
+                             String seatCode, Instant checkedInAt) {
         static ScanResult failure(String status) {
-            return new ScanResult(status, null, null, null, null);
+            return new ScanResult(status, null, null, null, null, null, null, null);
         }
     }
 }

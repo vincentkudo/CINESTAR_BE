@@ -5,6 +5,8 @@ import com.cinema.booking_service.entity.BookingSeatItem;
 import com.cinema.booking_service.enums.BookingStatus;
 import com.cinema.booking_service.enums.PaymentStatus;
 import com.cinema.booking_service.grpc.CinemaGrpcClient;
+import com.cinema.booking_service.grpc.HallGrpcClient;
+import com.cinema.booking_service.grpc.ShowtimeGrpcClient;
 import com.cinema.booking_service.repository.BookingRepository;
 import com.cinema.booking_service.repository.BookingSeatItemRepository;
 import com.cinema.exception.BusinessException;
@@ -26,7 +28,7 @@ class TicketCheckInServiceTest {
     private final BookingSeatItemRepository seats = mock(BookingSeatItemRepository.class);
     private final CinemaGrpcClient cinemas = mock(CinemaGrpcClient.class);
     private final TicketCheckInService service = new TicketCheckInService(
-            bookings, seats, cinemas, Base64.getEncoder().encodeToString(new byte[32]));
+            bookings, seats, cinemas, mock(ShowtimeGrpcClient.class), mock(HallGrpcClient.class), Base64.getEncoder().encodeToString(new byte[32]));
     private final UUID staffId = UUID.randomUUID();
     private final Booking booking = new Booking();
     private final BookingSeatItem firstSeat = new BookingSeatItem();
@@ -37,6 +39,9 @@ class TicketCheckInServiceTest {
     void setUp() {
         booking.setId(UUID.randomUUID());
         booking.setCinemaId(UUID.randomUUID());
+        booking.setTicketCinemaName("Rạp test");
+        booking.setTicketHallName("Phòng 2");
+        booking.setFilmTitle("Phim test");
         booking.setUserId(UUID.randomUUID());
         booking.setBookingStatus(BookingStatus.CONFIRMED);
         booking.setPaymentStatus(PaymentStatus.PAID);
@@ -69,6 +74,10 @@ class TicketCheckInServiceTest {
         var first = service.checkIn(scan, staffId, "STAFF");
         assertEquals("ACCEPTED", first.status());
         assertEquals("A3, A4", first.seatCode());
+        assertEquals("Phim test", first.filmTitle());
+        assertEquals("Rạp test", first.cinemaName());
+        assertEquals("Phòng 2", first.hallName());
+        assertEquals(booking.getShowtimeStartDateTime(), first.showtimeStartDateTime());
         assertEquals(first, service.checkIn(scan, staffId, "STAFF"));
         assertEquals("ALREADY_USED", service.checkIn(
                 new TicketCheckInService.ScanRequest(token, UUID.randomUUID()), staffId, "STAFF").status());

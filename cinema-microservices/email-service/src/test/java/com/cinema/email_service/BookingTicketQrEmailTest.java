@@ -31,7 +31,7 @@ import static org.mockito.Mockito.when;
 
 class BookingTicketQrEmailTest {
     @Test
-    void attachesAnIndependentlyDecodableQrForEachSeat() throws Exception {
+    void attachesOneDecodableQrForTwoSeats() throws Exception {
         JavaMailSender sender = mock(JavaMailSender.class);
         MimeMessage message = new MimeMessage(Session.getInstance(new Properties()));
         when(sender.createMimeMessage()).thenReturn(message);
@@ -41,7 +41,7 @@ class BookingTicketQrEmailTest {
         ReflectionTestUtils.setField(service, "fromName", "CinemaStar");
 
         var details = new TicketDetails("Phim thử", "Rạp thử", "Phòng 2", LocalDateTime.now(),
-                List.of(new TicketQr("A3", "a".repeat(32)), new TicketQr("A4", "b".repeat(32))));
+                List.of(new TicketQr("A3, A4", "a".repeat(32))));
         var event = new BookingConfirmedEvent(UUID.randomUUID(), UUID.randomUUID(), null, null,
                 UUID.randomUUID(), UUID.randomUUID(), BigDecimal.TEN, 0, 0, "guest@example.test",
                 LocalDateTime.now(), details);
@@ -51,7 +51,7 @@ class BookingTicketQrEmailTest {
         message.saveChanges();
         List<String> decoded = new ArrayList<>();
         decodeImages(message, decoded);
-        assertEquals(List.of("a".repeat(32), "b".repeat(32)), decoded);
+        assertEquals(List.of("a".repeat(32)), decoded);
     }
 
     private void decodeImages(Part part, List<String> decoded) throws Exception {

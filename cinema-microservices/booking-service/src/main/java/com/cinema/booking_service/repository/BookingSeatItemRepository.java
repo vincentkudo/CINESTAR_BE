@@ -16,7 +16,7 @@ public interface BookingSeatItemRepository extends JpaRepository<BookingSeatItem
     @Query("select s.booking.id from BookingSeatItem s where s.qrTokenHash = :hash")
     Optional<UUID> findBookingIdByQrHash(@Param("hash") String hash);
 
-    Optional<BookingSeatItem> findByBookingIdAndQrTokenHash(UUID bookingId, String hash);
+
     @Query("""
             SELECT COUNT(bsi) > 0
             FROM BookingSeatItem bsi

@@ -26,16 +26,16 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.util.Base64;
+import java.util.Comparator;
+import java.util.Objects;
+import java.util.stream.Collectors;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
 
 @Service
 public class TicketCheckInService {
-    private static final ZoneId CINEMA_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
     private static final int IV_BYTES = 12;
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final Base64.Encoder TOKEN_ENCODER = Base64.getUrlEncoder().withoutPadding();
@@ -44,26 +44,18 @@ public class TicketCheckInService {
     private final BookingSeatItemRepository seats;
     private final CinemaGrpcClient cinemas;
     private final SecretKeySpec encryptionKey;
-    private final long opensBeforeMinutes;
-    private final long closesAfterMinutes;
 
     public TicketCheckInService(BookingRepository bookings, BookingSeatItemRepository seats,
             CinemaGrpcClient cinemas,
-            @Value("${cinema.tickets.encryption-key:}") String key,
-            @Value("${cinema.tickets.opens-before-minutes:30}") long opensBeforeMinutes,
-            @Value("${cinema.tickets.closes-after-minutes:30}") long closesAfterMinutes) {
+            @Value("${cinema.tickets.encryption-key:}") String key) {
         this.bookings = bookings;
         this.seats = seats;
         this.cinemas = cinemas;
-        this.opensBeforeMinutes = opensBeforeMinutes;
-        this.closesAfterMinutes = closesAfterMinutes;
         byte[] decoded = key.isBlank() ? null : Base64.getDecoder().decode(key);
         if (decoded != null && decoded.length != 32) {
             throw new IllegalArgumentException("Ticket encryption key must contain 32 bytes");
         }
-        if (opensBeforeMinutes < 0 || closesAfterMinutes < 0) {
-            throw new IllegalArgumentException("Ticket check-in windows cannot be negative");
-        }
+
         this.encryptionKey = decoded == null ? null : new SecretKeySpec(decoded, "AES");
     }
 
@@ -71,14 +63,12 @@ public class TicketCheckInService {
         return encryptionKey != null;
     }
 
-    /** Caller holds the booking lock. Seat changes are committed with the outbox event. */
+    /** Caller holds the booking lock. The booking QR is committed with the outbox event. */
     public TicketDetails issueForBooking(Booking booking) {
-        if (!isEnabled()) return null;
-        List<TicketQr> tickets = booking.getSeatItems().stream()
-                .map(seat -> new TicketQr(seat.getSeatCode(), issueOrRead(seat)))
-                .toList();
+        if (!isEnabled() || booking.getSeatItems().isEmpty()) return null;
+        var ticket = new TicketQr(seatCodes(booking.getSeatItems()), issueOrRead(booking));
         return new TicketDetails(booking.getFilmTitle(), booking.getTicketCinemaName(),
-                booking.getTicketHallName(), booking.getShowtimeStartDateTime(), tickets);
+                booking.getTicketHallName(), booking.getShowtimeStartDateTime(), List.of(ticket));
     }
 
     @Transactional
@@ -87,54 +77,64 @@ public class TicketCheckInService {
         if (!userId.equals(booking.getUserId())) {
             throw new BusinessException(ErrorCode.NOT_FOUND);
         }
-        if (!isEnabled() || !canUseTicket(booking)) return List.of();
+        List<BookingSeatItem> bookingSeats = booking.getSeatItems();
+        if (!isEnabled() || !canUseTicket(booking) || bookingSeats.isEmpty()) return List.of();
 
-        Instant now = Instant.now();
-        LocalDateTime localNow = LocalDateTime.ofInstant(now, CINEMA_ZONE);
-        boolean closed = booking.getShowtimeStartDateTime() != null
-                && localNow.isAfter(booking.getShowtimeStartDateTime().plusMinutes(closesAfterMinutes));
-        return booking.getSeatItems().stream().map(seat -> {
-            if (seat.getCheckedInAt() != null) {
-                return new CustomerTicket(seat.getSeatCode(), null, "CHECKED_IN", seat.getCheckedInAt());
-            }
-            if (closed) return new CustomerTicket(seat.getSeatCode(), null, "NO_SHOW", null);
-            return new CustomerTicket(seat.getSeatCode(), issueOrRead(seat), "NOT_CHECKED_IN", null);
-        }).toList();
+        String seatsLabel = seatCodes(bookingSeats);
+        Instant lastCheckIn = lastCheckIn(bookingSeats);
+        List<BookingSeatItem> remaining = bookingSeats.stream()
+                .filter(seat -> seat.getCheckedInAt() == null)
+                .toList();
+        if (remaining.isEmpty()) {
+            return List.of(new CustomerTicket(seatsLabel, null, "CHECKED_IN", lastCheckIn));
+        }
+
+        String status = lastCheckIn != null ? "PARTIALLY_CHECKED_IN" : "NOT_CHECKED_IN";
+        return List.of(new CustomerTicket(seatsLabel, issueOrRead(booking), status, lastCheckIn));
     }
 
     @Transactional
     public ScanResult checkIn(ScanRequest request, UUID userId, String role) {
         String hash = hash(request.qrCode());
-        UUID bookingId = seats.findBookingIdByQrHash(hash).orElse(null);
+        UUID bookingId = bookings.findIdByQrTokenHash(hash)
+                .or(() -> seats.findBookingIdByQrHash(hash))
+                .orElse(null);
         if (bookingId == null) return ScanResult.failure("INVALID_TICKET");
 
         Booking booking = requireLockedBooking(bookingId);
         if (!"ADMIN".equals(role) && !cinemas.getCinemaIdsByUserId(userId, role).contains(booking.getCinemaId())) {
             return ScanResult.failure("WRONG_CINEMA");
         }
-        BookingSeatItem seat = seats.findByBookingIdAndQrTokenHash(bookingId, hash)
-                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
-        if (seat.getCheckedInAt() != null) {
-            boolean sameScan = request.requestId().equals(seat.getCheckInRequestId())
-                    && userId.equals(seat.getCheckedInBy());
-            return result(sameScan ? "ACCEPTED" : "ALREADY_USED", booking, seat);
-        }
-        if (!canUseTicket(booking) || booking.getShowtimeStartDateTime() == null) {
+        // Booking codes admit the whole order. Keep already-issued seat codes usable for that seat.
+        List<BookingSeatItem> matchingSeats = hash.equals(booking.getQrTokenHash())
+                ? booking.getSeatItems()
+                : booking.getSeatItems().stream().filter(seat -> hash.equals(seat.getQrTokenHash())).toList();
+        if (matchingSeats.isEmpty()) return ScanResult.failure("INVALID_TICKET");
+
+        List<BookingSeatItem> replay = matchingSeats.stream()
+                .filter(seat -> request.requestId().equals(seat.getCheckInRequestId())
+                        && userId.equals(seat.getCheckedInBy()))
+                .toList();
+        if (!replay.isEmpty()) return result("ACCEPTED", booking, replay);
+
+        List<BookingSeatItem> remaining = matchingSeats.stream()
+                .filter(seat -> seat.getCheckedInAt() == null)
+                .toList();
+        if (remaining.isEmpty()) return result("ALREADY_USED", booking, matchingSeats);
+        if (!canUseTicket(booking)) {
             return ScanResult.failure("INVALID_TICKET");
         }
 
         Instant now = Instant.now();
-        LocalDateTime localNow = LocalDateTime.ofInstant(now, CINEMA_ZONE);
-        LocalDateTime start = booking.getShowtimeStartDateTime();
-        if (localNow.isBefore(start.minusMinutes(opensBeforeMinutes))) return ScanResult.failure("TOO_EARLY");
-        if (localNow.isAfter(start.plusMinutes(closesAfterMinutes))) return ScanResult.failure("TOO_LATE");
 
-        seat.setCheckedInAt(now);
-        seat.setCheckedInBy(userId);
-        seat.setCheckInRequestId(request.requestId());
-        return result("ACCEPTED", booking, seat);
+
+        for (BookingSeatItem seat : remaining) {
+            seat.setCheckedInAt(now);
+            seat.setCheckedInBy(userId);
+            seat.setCheckInRequestId(request.requestId());
+        }
+        return result("ACCEPTED", booking, remaining);
     }
-
     private Booking requireLockedBooking(UUID bookingId) {
         return bookings.findLockedByIdAndIsDeletedFalse(bookingId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
@@ -145,21 +145,29 @@ public class TicketCheckInService {
                 && booking.getPaymentStatus() == PaymentStatus.PAID;
     }
 
-    private ScanResult result(String status, Booking booking, BookingSeatItem seat) {
+    private ScanResult result(String status, Booking booking, List<BookingSeatItem> bookingSeats) {
         return new ScanResult(status, booking.getFilmTitle(), booking.getTicketHallName(),
-                seat.getSeatCode(), seat.getCheckedInAt());
+                seatCodes(bookingSeats), lastCheckIn(bookingSeats));
     }
 
-    private String issueOrRead(BookingSeatItem seat) {
-        if (seat.getQrTokenEncrypted() != null) return decrypt(seat.getQrTokenEncrypted());
+    private String seatCodes(List<BookingSeatItem> bookingSeats) {
+        return bookingSeats.stream().map(BookingSeatItem::getSeatCode).sorted().collect(Collectors.joining(", "));
+    }
+
+    private Instant lastCheckIn(List<BookingSeatItem> bookingSeats) {
+        return bookingSeats.stream().map(BookingSeatItem::getCheckedInAt).filter(Objects::nonNull)
+                .max(Comparator.naturalOrder()).orElse(null);
+    }
+
+    private String issueOrRead(Booking booking) {
+        if (booking.getQrTokenEncrypted() != null) return decrypt(booking.getQrTokenEncrypted());
         byte[] random = new byte[24];
         RANDOM.nextBytes(random);
         String token = TOKEN_ENCODER.encodeToString(random);
-        seat.setQrTokenHash(hash(token));
-        seat.setQrTokenEncrypted(encrypt(token));
+        booking.setQrTokenHash(hash(token));
+        booking.setQrTokenEncrypted(encrypt(token));
         return token;
     }
-
     private String hash(String token) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")

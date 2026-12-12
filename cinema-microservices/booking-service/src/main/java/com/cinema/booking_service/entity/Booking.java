@@ -54,6 +54,12 @@ public class Booking {
     private String ticketCinemaName;
     private String ticketHallName;
 
+    @Column(name = "qr_token_hash", length = 64, unique = true)
+    private String qrTokenHash;
+
+    @Column(name = "qr_token_encrypted", length = 128)
+    private String qrTokenEncrypted;
+
     @Column(name = "showtime_start_date_time")
     private LocalDateTime showtimeStartDateTime;
 

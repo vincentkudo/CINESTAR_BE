@@ -33,6 +33,9 @@ public interface BookingRepository extends JpaRepository<Booking, UUID> {
             """)
     Optional<Booking> findLockedByIdAndIsDeletedFalse(@Param("id") UUID id);
 
+    @Query("select b.id from Booking b where b.qrTokenHash = :hash and b.isDeleted = false")
+    Optional<UUID> findIdByQrTokenHash(@Param("hash") String hash);
+
     @Query("""
             SELECT b
             FROM Booking b

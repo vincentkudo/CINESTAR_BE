@@ -15,6 +15,7 @@ import java.util.UUID;
 @Builder
 @FieldDefaults(level = AccessLevel.PRIVATE)
 public class CreateFilmRequest {
+    public interface ManualCreation {}
 
     @NotBlank(message = "Tiêu đề không được để trống")
     @Size(min = 1, max = 255, message = "Tiêu đề không vượt quá 255 ký tự")
@@ -28,7 +29,7 @@ public class CreateFilmRequest {
     List<UUID> actorIds;
 
     @NotNull(message = "Ngày phát hành không được để trống")
-    @PastOrPresent(message = "Ngày phát hành không được ở trong tương lai")
+    @PastOrPresent(groups = ManualCreation.class, message = "Ngày phát hành không được ở trong tương lai")
     LocalDate releaseDate;
 
     String description;

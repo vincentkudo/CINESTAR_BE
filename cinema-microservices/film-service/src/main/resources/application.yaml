@@ -78,6 +78,11 @@ spring.kafka:
   listener:
     type: batch
 
+film.import:
+  cinestar-cron: "${FILM_IMPORT_CINESTAR_CRON:0 0 0 * * *}"
+  cgv-cron: "${FILM_IMPORT_CGV_CRON:0 0 0 * * *}"
+  limit: ${FILM_IMPORT_LIMIT:100}
+
 film.search:
   enabled: ${FILM_SEARCH_ENABLED:false}
   read-enabled: ${FILM_SEARCH_READ_ENABLED:true}

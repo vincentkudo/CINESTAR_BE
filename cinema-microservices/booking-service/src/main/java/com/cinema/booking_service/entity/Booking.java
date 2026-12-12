@@ -51,6 +51,9 @@ public class Booking {
     @Column(name = "film_title", length = 255)
     private String filmTitle;
 
+    private String ticketCinemaName;
+    private String ticketHallName;
+
     @Column(name = "showtime_start_date_time")
     private LocalDateTime showtimeStartDateTime;
 

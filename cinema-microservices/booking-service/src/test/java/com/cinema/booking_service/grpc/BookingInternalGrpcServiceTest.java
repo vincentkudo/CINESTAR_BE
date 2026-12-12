@@ -10,6 +10,7 @@ import com.cinema.booking_service.enums.PaymentStatus;
 import com.cinema.booking_service.repository.BookingRepository;
 import com.cinema.booking_service.repository.BookingSeatItemRepository;
 import com.cinema.booking_service.services.SeatLockService;
+import com.cinema.booking_service.services.TicketCheckInService;
 import com.cinema.grpc.booking.CheckUserEligibleForReviewReply;
 import com.cinema.grpc.booking.CheckUserEligibleForReviewRequest;
 import com.cinema.grpc.booking.GetSeatRuntimeStatesReply;
@@ -59,6 +60,9 @@ class BookingInternalGrpcServiceTest {
 
     @Mock
     private BookingOutboxRepository outboxRepository;
+
+    @Mock
+    private TicketCheckInService ticketCheckInService;
 
     @InjectMocks
     private BookingInternalGrpcService grpcService;

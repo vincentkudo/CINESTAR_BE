@@ -181,6 +181,14 @@ public class BookingServiceImpl implements BookingService {
         booking.setCinemaId(showtime.getCinemaId());
         booking.setFilmId(showtime.getFilmId());
         booking.setFilmTitle(film.getTitle());
+        try {
+            var cinema = cinemaGrpcClient.getCinemaById(showtime.getCinemaId());
+            var hall = showtime.getHallId() == null ? null : hallGrpcClient.getHallById(showtime.getHallId());
+            if (cinema != null) booking.setTicketCinemaName(cinema.name());
+            if (hall != null) booking.setTicketHallName(hall.name());
+        } catch (BusinessException ex) {
+            log.warn("Ticket venue names unavailable for showtime {}", request.getShowtimeId());
+        }
         booking.setShowtimeStartDateTime(showtime.getStartDateTime());
         booking.setShowtimeEndDateTime(showtime.getEndDateTime());
         booking.setBookingStatus(BookingStatus.RESERVED);

@@ -13,6 +13,11 @@ public interface BookingSeatItemMapper {
     @Mapping(target = "booking", ignore = true)
     @Mapping(target = "seatId", ignore = true)
     @Mapping(target = "timeCreated", ignore = true)
+    @Mapping(target = "qrTokenHash", ignore = true)
+    @Mapping(target = "qrTokenEncrypted", ignore = true)
+    @Mapping(target = "checkedInAt", ignore = true)
+    @Mapping(target = "checkedInBy", ignore = true)
+    @Mapping(target = "checkInRequestId", ignore = true)
     BookingSeatItem toEntity(CreateBookingRequest.SeatItem request);
 
     BookingSeatItemResponse toResponse(BookingSeatItem entity);

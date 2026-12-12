@@ -4,6 +4,7 @@ import com.cinema.booking_service.enums.BookingStatus;
 import com.cinema.booking_service.messaging.BookingOutboxEntry;
 import com.cinema.booking_service.messaging.BookingOutboxRepository;
 import com.cinema.messaging.BookingConfirmedEvent;
+import com.cinema.booking_service.services.TicketCheckInService;
 import com.cinema.messaging.PaymentSucceededEvent;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.transaction.interceptor.TransactionAspectSupport;
@@ -62,6 +63,7 @@ public class BookingInternalGrpcService extends BookingInternalServiceGrpc.Booki
     private final BookingSeatItemRepository bookingSeatItemRepository;
     private final SeatLockService seatLockService;
     private final BookingOutboxRepository bookingOutboxRepository;
+    private final TicketCheckInService ticketCheckInService;
 
     @Value("${cinema.booking-events.enabled:false}")
     private boolean bookingEventsEnabled;
@@ -291,7 +293,8 @@ public class BookingInternalGrpcService extends BookingInternalServiceGrpc.Booki
                     UUID.randomUUID(), booking.getId(), paymentId, booking.getUserId(),
                     booking.getCinemaId(), booking.getShowtimeId(),
                     transactionAmount.setScale(0, RoundingMode.HALF_UP),
-                    booking.getLoyaltyPointsUsed(), booking.getLoyaltyPointsEarned(), email, LocalDateTime.now());
+                    booking.getLoyaltyPointsUsed(), booking.getLoyaltyPointsEarned(), email, LocalDateTime.now(),
+                    ticketCheckInService.issueForBooking(booking));
             bookingOutboxRepository.saveAndFlush(new BookingOutboxEntry(event, Instant.now()));
         }
     }

@@ -14,6 +14,8 @@ public interface BookingMapper {
     @Mapping(target = "userId", ignore = true)
     @Mapping(target = "filmId", ignore = true)
     @Mapping(target = "filmTitle", ignore = true)
+    @Mapping(target = "ticketCinemaName", ignore = true)
+    @Mapping(target = "ticketHallName", ignore = true)
     @Mapping(target = "showtimeStartDateTime", ignore = true)
     @Mapping(target = "showtimeEndDateTime", ignore = true)
     @Mapping(target = "paymentStatus", ignore = true)

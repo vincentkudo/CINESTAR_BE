@@ -1,6 +1,6 @@
 package com.cinema.email_service.messaging.consumer;
 
-import com.cinema.dto.request.SendEmailRequest;
+
 import com.cinema.email_service.entity.BookingTicketEmailDelivery;
 import com.cinema.email_service.repository.BookingTicketEmailDeliveryRepository;
 import com.cinema.email_service.services.EmailService;
@@ -32,8 +32,6 @@ public class BookingTicketEmailListener {
         }
 
         deliveries.saveAndFlush(new BookingTicketEmailDelivery(event.bookingId()));
-        email.sendEmailAndWait(new SendEmailRequest(event.email(),
-                "CinemaStar - Xác nhận đặt vé", "Đặt vé thành công",
-                "Mã đặt vé của bạn: " + event.bookingId()));
+        email.sendBookingTicket(event);
     }
 }

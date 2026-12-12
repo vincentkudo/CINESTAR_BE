@@ -204,6 +204,9 @@ services:
     image: ${IMAGE_REPO}/booking-service:${IMAGE_TAG:-dev}
     pull_policy: always
     environment:
+      CINEMA_TICKETS_ENCRYPTION_KEY: ${CINEMA_TICKETS_ENCRYPTION_KEY:-}
+      CINEMA_TICKETS_OPENS_BEFORE_MINUTES: ${CINEMA_TICKETS_OPENS_BEFORE_MINUTES:-30}
+      CINEMA_TICKETS_CLOSES_AFTER_MINUTES: ${CINEMA_TICKETS_CLOSES_AFTER_MINUTES:-30}
       CINEMA_BOOKING_EVENTS_ENABLED: "true"
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       TZ: Asia/Ho_Chi_Minh
@@ -491,7 +494,7 @@ services:
       CINEMA_BOOKING_EVENTS_EMAIL_DB_PASSWORD: "123456"
       TZ: Asia/Ho_Chi_Minh
       JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Ho_Chi_Minh"
-      JAVA_OPTS: "-Xms48m -Xmx128m -XX:+UseSerialGC -XX:MaxMetaspaceSize=96m -XX:ReservedCodeCacheSize=48m -XX:+ExitOnOutOfMemoryError"
+      JAVA_OPTS: "-Xms48m -Xmx128m -XX:+UseSerialGC -XX:MaxMetaspaceSize=192m -XX:ReservedCodeCacheSize=32m -XX:+ExitOnOutOfMemoryError"
       SPRINGDOC_API_DOCS_ENABLED: "false"
       SPRINGDOC_SWAGGER_UI_ENABLED: "false"
       MAIL_HOST: ${MAIL_HOST:?MAIL_HOST is required}
@@ -515,7 +518,7 @@ services:
         condition: service_started
       kafka:
         condition: service_healthy
-    mem_limit: 160m
+    mem_limit: 384m
   postgres:
     image: postgres:16
     container_name: pg

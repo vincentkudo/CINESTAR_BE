@@ -9,9 +9,14 @@ import org.springframework.data.repository.query.Param;
 import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 public interface BookingSeatItemRepository extends JpaRepository<BookingSeatItem, UUID> {
+    @Query("select s.booking.id from BookingSeatItem s where s.qrTokenHash = :hash")
+    Optional<UUID> findBookingIdByQrHash(@Param("hash") String hash);
+
+    Optional<BookingSeatItem> findByBookingIdAndQrTokenHash(UUID bookingId, String hash);
     @Query("""
             SELECT COUNT(bsi) > 0
             FROM BookingSeatItem bsi

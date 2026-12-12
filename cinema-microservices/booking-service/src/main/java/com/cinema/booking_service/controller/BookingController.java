@@ -11,6 +11,8 @@ import com.cinema.booking_service.dto.response.BookingRevenueReportResponse;
 import com.cinema.booking_service.dto.response.CheckoutContextResponse;
 import com.cinema.booking_service.dto.response.ShowtimePerformanceReportResponse;
 import com.cinema.booking_service.services.BookingService;
+import com.cinema.booking_service.services.TicketCheckInService;
+import java.util.List;
 import com.cinema.controller.BaseController;
 import com.cinema.dto.request.PageRequest;
 import com.cinema.dto.response.APIResponse;
@@ -39,6 +41,25 @@ import java.util.UUID;
 public class BookingController extends BaseController {
 
     private final BookingService bookingService;
+    private final TicketCheckInService tickets;
+
+    @PostMapping("/tickets/check-in")
+    public ResponseEntity<APIResponse<TicketCheckInService.ScanResult>> checkIn(
+            @Valid @RequestBody TicketCheckInService.ScanRequest body, HttpServletRequest request) {
+        UUID userId = RequestAuthUtils.requireUserId(request);
+        RequestAuthUtils.requireAnyRole(request, "ADMIN", "MANAGER", "STAFF");
+        return ok(SuccessMessage.BOOKING_FETCHED,
+                tickets.checkIn(body, userId, RequestAuthUtils.requireRoleHeader(request)));
+    }
+
+    @GetMapping("/{id}/tickets")
+    public ResponseEntity<APIResponse<List<TicketCheckInService.CustomerTicket>>> myTickets(
+            @PathVariable UUID id, HttpServletRequest request) {
+        UUID userId = RequestAuthUtils.requireUserId(request);
+        return ResponseEntity.ok()
+                .header("Cache-Control", "no-store")
+                .body(ok(SuccessMessage.BOOKING_FETCHED, tickets.getMyTickets(id, userId)).getBody());
+    }
 
     @PostMapping
     public ResponseEntity<APIResponse<ActionMessageResponse>> createBooking(

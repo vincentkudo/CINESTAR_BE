@@ -27,6 +27,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
@@ -72,6 +73,7 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
     private final VideoUploadSessionRepository videoUploadSessionRepository;
     private final VideoUploadChunkRepository videoUploadChunkRepository;
     private final EntityManager entityManager;
+    private final TransactionOperations transactions;
 
     @Override
     @Transactional
@@ -120,6 +122,8 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
 
         UUID sessionId = UUID.randomUUID();
         Path sessionDir = Paths.get(uploadProperties.getTempRoot()).resolve(sessionId.toString());
+        ensureDirectory(sessionDir.getParent());
+        reserveVideoCapacity(ownerUserId, requestBody.getSize(), sessionDir.getParent());
         ensureDirectory(sessionDir);
 
         long chunkSize = uploadProperties.getVideoChunkSize().toBytes();
@@ -154,9 +158,8 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
     }
 
     @Override
-    @Transactional
     public VideoChunkUploadData uploadVideoChunk(UUID sessionId, int chunkIndex, HttpServletRequest request) {
-        VideoUploadSession session = requireVideoSession(sessionId);
+        VideoUploadSession session = requireVideoSession(sessionId, request);
         validateVideoSessionActive(session);
         validateChunkIndex(session, chunkIndex);
 
@@ -191,35 +194,9 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
             }
             long receivedAt = System.nanoTime();
 
-            entityManager.refresh(session, LockModeType.PESSIMISTIC_WRITE);
-            validateVideoSessionActive(session);
-            if (stagedChunk != null) {
-                Files.move(stagedChunk, chunkPath, StandardCopyOption.REPLACE_EXISTING);
-            }
-            VideoUploadChunk chunk = VideoUploadChunk.builder()
-                    .sessionId(sessionId)
-                    .chunkIndex(chunkIndex)
-                    .chunkSize(copiedBytes)
-                    .received(true)
-                    .receivedAt(LocalDateTime.now())
-                    .build();
-            videoUploadChunkRepository.save(chunk);
-
-            int uploadedChunks = (int) videoUploadChunkRepository.countBySessionIdAndReceivedTrue(sessionId);
-            session.setUploadedChunks(uploadedChunks);
-            session.setStatus(VideoUploadSessionStatus.UPLOADING);
-            videoUploadSessionRepository.save(session);
-
-            log.info("Video chunk stored sessionId={} index={} bytes={} receiveAndWriteMs={} finalizeMs={}",
-                    sessionId, chunkIndex, copiedBytes, TimeUnit.NANOSECONDS.toMillis(receivedAt - receiveStarted),
-                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - receivedAt));
-            return new VideoChunkUploadData(
-                    sessionId.toString(),
-                    chunkIndex,
-                    copiedBytes,
-                    uploadedChunks,
-                    session.getTotalChunks(),
-                    calculateProgress(uploadedChunks, session.getTotalChunks()));
+            Path receivedFile = stagedChunk;
+            return transactions.execute(status -> recordReceivedChunk(session, chunkIndex, chunkPath,
+                    receivedFile, copiedBytes, receiveStarted, receivedAt));
         } catch (IOException ex) {
             log.error("Failed to upload video chunk sessionId={} chunkIndex={}", sessionId, chunkIndex, ex);
             throw new BusinessException(ErrorCode.UPLOAD_FAILED);
@@ -227,6 +204,59 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
             if (stagedChunk != null) {
                 deleteFileQuietly(stagedChunk);
             }
+        }
+    }
+
+    private VideoChunkUploadData recordReceivedChunk(VideoUploadSession session, int chunkIndex, Path chunkPath,
+            Path stagedChunk, long copiedBytes, long receiveStarted, long receivedAt) {
+        UUID sessionId = session.getId();
+        VideoUploadSession current = videoUploadSessionRepository.findById(sessionId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.VIDEO_UPLOAD_SESSION_NOT_FOUND));
+        entityManager.refresh(current, LockModeType.PESSIMISTIC_WRITE);
+        validateVideoSessionActive(current);
+        if (stagedChunk != null) {
+            try {
+                Files.move(stagedChunk, chunkPath, StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException ex) {
+                log.error("Failed to publish chunk sessionId={} index={}", sessionId, chunkIndex, ex);
+                throw new BusinessException(ErrorCode.UPLOAD_FAILED);
+            }
+        }
+        videoUploadChunkRepository.save(VideoUploadChunk.builder()
+                .sessionId(sessionId).chunkIndex(chunkIndex).chunkSize(copiedBytes)
+                .received(true).receivedAt(LocalDateTime.now()).build());
+        int uploaded = (int) videoUploadChunkRepository.countBySessionIdAndReceivedTrue(sessionId);
+        current.setUploadedChunks(uploaded);
+        current.setStatus(VideoUploadSessionStatus.UPLOADING);
+        videoUploadSessionRepository.save(current);
+        log.info("Video chunk stored sessionId={} index={} bytes={} receiveAndWriteMs={} finalizeMs={}",
+                sessionId, chunkIndex, copiedBytes, TimeUnit.NANOSECONDS.toMillis(receivedAt - receiveStarted),
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - receivedAt));
+        return new VideoChunkUploadData(sessionId.toString(), chunkIndex, copiedBytes, uploaded,
+                current.getTotalChunks(), calculateProgress(uploaded, current.getTotalChunks()));
+    }
+
+    private void reserveVideoCapacity(UUID owner, long bytes, Path root) {
+        // Serialize admissions across app processes, including the database commit.
+        entityManager.createNativeQuery("select 1 from pg_advisory_xact_lock(68312491027)")
+                .getSingleResult();
+        var active = videoUploadSessionRepository.findByStatusInAndExpiresAtAfter(
+                List.of(VideoUploadSessionStatus.INITIATED, VideoUploadSessionStatus.UPLOADING,
+                        VideoUploadSessionStatus.COMPLETING), LocalDateTime.now());
+        long reserved = active.stream().mapToLong(VideoUploadSession::getDeclaredSize).sum();
+        if (active.size() >= uploadProperties.getVideoMaxSessions()
+                || active.stream().anyMatch(session -> Objects.equals(owner, session.getOwnerUserId()))
+                || bytes > uploadProperties.getVideoReservedCapacity().toBytes() - reserved) {
+            throw new BusinessException(ErrorCode.VIDEO_UPLOAD_CAPACITY);
+        }
+        try {
+            long free = Files.getFileStore(root).getUsableSpace();
+            if (bytes > free - uploadProperties.getVideoDiskReserve().toBytes() - reserved) {
+                throw new BusinessException(ErrorCode.VIDEO_UPLOAD_CAPACITY);
+            }
+        } catch (IOException ex) {
+            log.error("Failed to read upload disk capacity", ex);
+            throw new BusinessException(ErrorCode.UPLOAD_FAILED);
         }
     }
 
@@ -238,13 +268,6 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
         if (expectedBytes <= 0 || (contentLength >= 0 && contentLength != expectedBytes)) {
             throw new BusinessException(ErrorCode.UPLOAD_FAILED);
         }
-
-        entityManager.createNativeQuery("""
-                select 1 from pg_advisory_xact_lock(hashtext(cast(:sessionId as text)), :chunkIndex)
-                """)
-                .setParameter("sessionId", session.getId())
-                .setParameter("chunkIndex", chunkIndex)
-                .getSingleResult();
 
         var chunkId = new VideoUploadChunk.VideoUploadChunkId(session.getId(), chunkIndex);
         try (InputStream input = request.getInputStream()) {
@@ -263,6 +286,8 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
     private void copyExactChunk(InputStream input, OutputStream output, long expectedBytes) throws IOException {
         byte[] buffer = new byte[64 * 1024];
         long remaining = expectedBytes;
+        long started = System.nanoTime();
+        long bytesPerSecond = uploadProperties.getVideoWriteRatePerStream().toBytes();
         while (remaining > 0) {
             int count = input.read(buffer, 0, (int) Math.min(buffer.length, remaining));
             if (count < 0) {
@@ -270,6 +295,18 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
             }
             output.write(buffer, 0, count);
             remaining -= count;
+            if (bytesPerSecond > 0) {
+                long expectedNanos = (long) ((expectedBytes - remaining) * 1_000_000_000d / bytesPerSecond);
+                long waitNanos = expectedNanos - (System.nanoTime() - started);
+                if (waitNanos > 0) {
+                    try {
+                        TimeUnit.NANOSECONDS.sleep(waitNanos);
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException("Upload interrupted", ex);
+                    }
+                }
+            }
         }
         if (input.read() != -1) {
             throw new BusinessException(ErrorCode.FILE_TOO_LARGE);
@@ -279,7 +316,7 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
     @Override
     @Transactional(readOnly = true)
     public VideoUploadSessionStatusData getVideoSessionStatus(UUID sessionId, HttpServletRequest request) {
-        VideoUploadSession session = requireVideoSession(sessionId);
+        VideoUploadSession session = requireVideoSession(sessionId, request);
         List<Integer> receivedChunks = videoUploadChunkRepository.findBySessionIdOrderByChunkIndexAsc(sessionId)
                 .stream()
                 .filter(VideoUploadChunk::isReceived)
@@ -299,8 +336,13 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
     @Transactional
     public UploadVideoCompleteData completeVideoUpload(UUID sessionId, HttpServletRequest request) {
         long completionStarted = System.nanoTime();
-        VideoUploadSession session = requireVideoSession(sessionId);
+        VideoUploadSession session = requireVideoSession(sessionId, request);
         entityManager.refresh(session, LockModeType.PESSIMISTIC_WRITE);
+        if (session.getStatus() == VideoUploadSessionStatus.READY && session.getStoredFileId() != null) {
+            StoredFile existing = storedFileRepository.findById(session.getStoredFileId())
+                    .orElseThrow(() -> new BusinessException(ErrorCode.UPLOAD_FAILED));
+            return new UploadVideoCompleteData(toUploadFileResponse(existing));
+        }
         validateVideoSessionActive(session);
 
         List<VideoUploadChunk> chunks = videoUploadChunkRepository.findBySessionIdOrderByChunkIndexAsc(sessionId);
@@ -367,6 +409,7 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
                     .build();
             storedFileRepository.save(storedFile);
 
+            session.setStoredFileId(storedFile.getId());
             session.setStatus(VideoUploadSessionStatus.READY);
             videoUploadSessionRepository.save(session);
 
@@ -381,6 +424,31 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
             log.error("Failed to complete video upload sessionId={}", sessionId, ex);
             throw new BusinessException(ErrorCode.UPLOAD_FAILED);
         }
+    }
+
+    @Override
+    public void validateVideoUploadAccess(UUID sessionId, HttpServletRequest request) {
+        validateVideoSessionActive(requireVideoSession(sessionId, request));
+    }
+
+    @Override
+    @Transactional
+    public void cancelVideoSession(UUID sessionId, HttpServletRequest request) {
+        VideoUploadSession session = requireVideoSession(sessionId, request);
+        entityManager.refresh(session, LockModeType.PESSIMISTIC_WRITE);
+        if (session.getStatus() == VideoUploadSessionStatus.READY) {
+            throw new BusinessException(ErrorCode.VIDEO_UPLOAD_SESSION_INVALID_STATE);
+        }
+        session.setStatus(VideoUploadSessionStatus.EXPIRED);
+        videoUploadSessionRepository.save(session);
+        videoUploadChunkRepository.deleteBySessionId(sessionId);
+        Path tempDir = Paths.get(session.getTempDir());
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                deleteDirectoryQuietly(tempDir);
+            }
+        });
     }
 
     private void publishAssembledVideo(Path assembled, Path finalPath) throws IOException {
@@ -531,15 +599,14 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
                 storedFile.getPublicUrl());
     }
 
-    private VideoUploadSession requireVideoSession(UUID sessionId) {
+    private VideoUploadSession requireVideoSession(UUID sessionId, HttpServletRequest request) {
         return videoUploadSessionRepository.findById(sessionId)
+                .filter(session -> Objects.equals(session.getOwnerUserId(), RequestAuthUtils.resolveOptionalUserId(request)))
                 .orElseThrow(() -> new BusinessException(ErrorCode.VIDEO_UPLOAD_SESSION_NOT_FOUND));
     }
 
     private void validateVideoSessionActive(VideoUploadSession session) {
         if (session.getExpiresAt().isBefore(LocalDateTime.now())) {
-            session.setStatus(VideoUploadSessionStatus.EXPIRED);
-            videoUploadSessionRepository.save(session);
             throw new BusinessException(ErrorCode.VIDEO_UPLOAD_SESSION_EXPIRED);
         }
         if (session.getStatus() == VideoUploadSessionStatus.READY

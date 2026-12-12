@@ -162,6 +162,11 @@ static_resources:
                               "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
                               disabled: true
                         - match:
+                            path_separated_prefix: /api/uploads/videos/sessions
+                          route:
+                            cluster: upload-service
+                            timeout: 300s
+                        - match:
                             prefix: /api/uploads
                           route:
                             cluster: upload-service

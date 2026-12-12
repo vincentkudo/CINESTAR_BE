@@ -82,7 +82,7 @@ class UploadServiceImplTest {
                 storedFileRepository,
                 videoUploadSessionRepository,
                 videoUploadChunkRepository,
-                entityManager);
+                entityManager, org.springframework.transaction.support.TransactionOperations.withoutTransaction());
     }
 
     @Test
@@ -127,6 +127,8 @@ class UploadServiceImplTest {
 
     @Test
     void createVideoSession_shouldPersistSessionAndReturnChunkInfo() {
+        Query lock = org.mockito.Mockito.mock(Query.class);
+        when(entityManager.createNativeQuery("select 1 from pg_advisory_xact_lock(68312491027)")).thenReturn(lock);
         CreateVideoUploadSessionRequest request = new CreateVideoUploadSessionRequest();
         request.setOriginalFileName("movie.mp4");
         request.setContentType("video/mp4");
@@ -147,6 +149,8 @@ class UploadServiceImplTest {
 
     @Test
     void createVideoSession_shouldStoreOwnerWhenUserHeaderExists() {
+        Query lock = org.mockito.Mockito.mock(Query.class);
+        when(entityManager.createNativeQuery("select 1 from pg_advisory_xact_lock(68312491027)")).thenReturn(lock);
         CreateVideoUploadSessionRequest request = new CreateVideoUploadSessionRequest();
         request.setOriginalFileName("movie.mp4");
         request.setContentType("video/mp4");
@@ -280,8 +284,6 @@ class UploadServiceImplTest {
                 .status(VideoUploadSessionStatus.INITIATED).expiresAt(LocalDateTime.now().plusMinutes(10))
                 .build();
         when(videoUploadSessionRepository.findById(sessionId)).thenReturn(Optional.of(session));
-        Query lock = org.mockito.Mockito.mock(Query.class, org.mockito.Mockito.RETURNS_SELF);
-        when(entityManager.createNativeQuery(any(String.class))).thenReturn(lock);
         var received = new java.util.TreeMap<Integer, VideoUploadChunk>();
         when(videoUploadChunkRepository.existsById(any(VideoUploadChunk.VideoUploadChunkId.class)))
                 .thenAnswer(invocation -> received.containsKey(

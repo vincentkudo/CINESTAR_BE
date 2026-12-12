@@ -20,6 +20,8 @@ import com.cinema.upload_service.entity.enums.VideoUploadSessionStatus;
 import com.cinema.upload_service.repository.StoredFileRepository;
 import com.cinema.upload_service.repository.VideoUploadChunkRepository;
 import com.cinema.upload_service.repository.VideoUploadSessionRepository;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -32,12 +34,14 @@ import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
 import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -47,6 +51,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 @Service
@@ -61,6 +66,7 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
     private final StoredFileRepository storedFileRepository;
     private final VideoUploadSessionRepository videoUploadSessionRepository;
     private final VideoUploadChunkRepository videoUploadChunkRepository;
+    private final EntityManager entityManager;
 
     @Override
     @Transactional
@@ -153,16 +159,25 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
         ensureDirectory(sessionDir);
         Path chunkPath = sessionDir.resolve(chunkIndex + ".part");
 
-        try (InputStream inputStream = request.getInputStream()) {
-            long copiedBytes = Files.copy(inputStream, chunkPath, StandardCopyOption.REPLACE_EXISTING);
+        Path stagedChunk = null;
+        long receiveStarted = System.nanoTime();
+        try {
+            stagedChunk = Files.createTempFile(sessionDir, chunkIndex + "-", ".incoming");
+            long copiedBytes;
+            try (InputStream inputStream = request.getInputStream()) {
+                copiedBytes = Files.copy(inputStream, stagedChunk, StandardCopyOption.REPLACE_EXISTING);
+            }
             if (copiedBytes <= 0) {
                 throw new BusinessException(ErrorCode.EMPTY_FILE);
             }
             if (copiedBytes > maxChunkSize) {
-                Files.deleteIfExists(chunkPath);
                 throw new BusinessException(ErrorCode.FILE_TOO_LARGE);
             }
+            long receivedAt = System.nanoTime();
 
+            entityManager.refresh(session, LockModeType.PESSIMISTIC_WRITE);
+            validateVideoSessionActive(session);
+            Files.move(stagedChunk, chunkPath, StandardCopyOption.REPLACE_EXISTING);
             VideoUploadChunk chunk = VideoUploadChunk.builder()
                     .sessionId(sessionId)
                     .chunkIndex(chunkIndex)
@@ -177,6 +192,9 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
             session.setStatus(VideoUploadSessionStatus.UPLOADING);
             videoUploadSessionRepository.save(session);
 
+            log.info("Video chunk stored sessionId={} index={} bytes={} receiveAndWriteMs={} finalizeMs={}",
+                    sessionId, chunkIndex, copiedBytes, TimeUnit.NANOSECONDS.toMillis(receivedAt - receiveStarted),
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - receivedAt));
             return new VideoChunkUploadData(
                     sessionId.toString(),
                     chunkIndex,
@@ -187,6 +205,10 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
         } catch (IOException ex) {
             log.error("Failed to upload video chunk sessionId={} chunkIndex={}", sessionId, chunkIndex, ex);
             throw new BusinessException(ErrorCode.UPLOAD_FAILED);
+        } finally {
+            if (stagedChunk != null) {
+                deleteFileQuietly(stagedChunk);
+            }
         }
     }
 
@@ -212,7 +234,9 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
     @Override
     @Transactional
     public UploadVideoCompleteData completeVideoUpload(UUID sessionId, HttpServletRequest request) {
+        long completionStarted = System.nanoTime();
         VideoUploadSession session = requireVideoSession(sessionId);
+        entityManager.refresh(session, LockModeType.PESSIMISTIC_WRITE);
         validateVideoSessionActive(session);
 
         List<VideoUploadChunk> chunks = videoUploadChunkRepository.findBySessionIdOrderByChunkIndexAsc(sessionId);
@@ -230,7 +254,8 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
         Path finalPath = Paths.get(uploadProperties.getPublicRoot()).resolve(objectKey);
         ensureDirectory(finalPath.getParent());
 
-        try (OutputStream outputStream = Files.newOutputStream(finalPath)) {
+        try (FileChannel output = FileChannel.open(finalPath,
+                StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
             long mergedSize = 0L;
             for (int expectedIndex = 0; expectedIndex < session.getTotalChunks(); expectedIndex++) {
                 VideoUploadChunk chunk = chunks.get(expectedIndex);
@@ -241,9 +266,10 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
                 if (!Files.exists(chunkPath)) {
                     throw new BusinessException(ErrorCode.VIDEO_UPLOAD_INCOMPLETE);
                 }
-                mergedSize += Files.copy(chunkPath, outputStream);
+                mergedSize += appendChunk(chunkPath, output);
             }
 
+            long mergedAt = System.nanoTime();
             if (!Objects.equals(mergedSize, session.getDeclaredSize())) {
                 Files.deleteIfExists(finalPath);
                 session.setStatus(VideoUploadSessionStatus.FAILED);
@@ -271,6 +297,9 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
             videoUploadSessionRepository.save(session);
             deleteDirectoryQuietly(Paths.get(session.getTempDir()));
 
+            log.info("Video upload completed sessionId={} bytes={} mergeMs={} finalizeMs={}", sessionId, mergedSize,
+                    TimeUnit.NANOSECONDS.toMillis(mergedAt - completionStarted),
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - mergedAt));
             return new UploadVideoCompleteData(toUploadFileResponse(storedFile));
         } catch (IOException ex) {
             deleteFileQuietly(finalPath);
@@ -278,6 +307,22 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
             videoUploadSessionRepository.save(session);
             log.error("Failed to complete video upload sessionId={}", sessionId, ex);
             throw new BusinessException(ErrorCode.UPLOAD_FAILED);
+        }
+    }
+
+    private long appendChunk(Path chunkPath, FileChannel output) throws IOException {
+        try (FileChannel input = FileChannel.open(chunkPath, StandardOpenOption.READ)) {
+            long size = input.size();
+            long offset = 0;
+            while (offset < size) {
+                long transferred = input.transferTo(offset, size - offset, output);
+                if (transferred == 0) {
+                    input.position(offset);
+                    return offset + Channels.newInputStream(input).transferTo(Channels.newOutputStream(output));
+                }
+                offset += transferred;
+            }
+            return offset;
         }
     }
 
@@ -408,9 +453,9 @@ public class UploadServiceImpl implements com.cinema.upload_service.service.Uplo
     private String buildObjectKey(String extension) {
         LocalDate now = LocalDate.now();
         return Paths.get(
-                        String.valueOf(now.getYear()),
-                        String.format("%02d", now.getMonthValue()),
-                        UUID.randomUUID() + "." + extension)
+                String.valueOf(now.getYear()),
+                String.format("%02d", now.getMonthValue()),
+                UUID.randomUUID() + "." + extension)
                 .toString();
     }
 

@@ -76,7 +76,8 @@ class UploadServiceImplTest {
                 uploadProperties,
                 storedFileRepository,
                 videoUploadSessionRepository,
-                videoUploadChunkRepository);
+                videoUploadChunkRepository,
+                org.mockito.Mockito.mock(jakarta.persistence.EntityManager.class));
     }
 
     @Test

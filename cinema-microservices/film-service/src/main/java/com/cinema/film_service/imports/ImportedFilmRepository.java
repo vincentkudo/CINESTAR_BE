@@ -16,7 +16,13 @@ interface ImportedFilmRepository extends JpaRepository<ImportedFilm, UUID> {
 
     List<ImportedFilm> findByTitleKey(String titleKey);
 
-    Page<ImportedFilm> findByReviewedAtIsNull(Pageable pageable);
+    @Query("""
+            select draft from ImportedFilm draft
+            where draft.reviewedAt is null
+              and (:keyword = '' or locate(:keyword, lower(draft.title)) > 0)
+              and (:source = '' or draft.source = :source)
+            """)
+    Page<ImportedFilm> searchPending(String keyword, String source, Pageable pageable);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<ImportedFilm> findByIdAndReviewedAtIsNull(UUID id);

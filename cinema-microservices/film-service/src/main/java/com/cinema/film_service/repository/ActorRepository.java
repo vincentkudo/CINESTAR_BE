@@ -1,7 +1,9 @@
 package com.cinema.film_service.repository;
 
 import com.cinema.film_service.entity.Actor;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 
 import java.util.List;
 import java.util.Optional;
@@ -18,5 +20,6 @@ public interface ActorRepository extends JpaRepository<Actor, UUID> {
 
     List<Actor> findAllByIsDeletedFalseOrderByNameAsc();
 
+    @Lock(LockModeType.PESSIMISTIC_READ)
     List<Actor> findAllByIdInAndIsDeletedFalse(List<UUID> ids);
 }

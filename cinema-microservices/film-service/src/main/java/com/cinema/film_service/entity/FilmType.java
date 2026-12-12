@@ -46,6 +46,8 @@ public class FilmType {
     @Column(name = "is_deleted", nullable = false)
     Boolean isDeleted;
 
+    Boolean importPrepared;
+
     @Column(nullable = false, updatable = false)
     LocalDateTime timeCreated;
 

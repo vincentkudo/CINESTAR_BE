@@ -10,11 +10,16 @@ import static org.mockito.Mockito.when;
 
 import com.cinema.film_service.repository.FilmRepository;
 import com.cinema.film_service.dto.request.CreateFilmRequest;
+import com.cinema.film_service.entity.Actor;
+import com.cinema.film_service.entity.FilmType;
+import com.cinema.film_service.repository.ActorRepository;
+import com.cinema.film_service.repository.FilmTypeRepository;
 import com.cinema.film_service.services.FilmService;
 import com.cinema.exception.BusinessException;
 import com.cinema.http.HeaderNames;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
@@ -22,29 +27,78 @@ import java.util.stream.IntStream;
 import org.jsoup.Jsoup;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.domain.Page;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
 
 class FilmImportJobsTest {
+    @Test
+    void preparingTwiceReusesCatalogEntriesAndTracksThemUntilReview() {
+        var actors = mock(ActorRepository.class);
+        var types = mock(FilmTypeRepository.class);
+        var catalog = new FilmImportCatalog(actors, types, mock(JdbcTemplate.class));
+        var oldActor = UUID.randomUUID();
+        var newActor = UUID.randomUUID();
+        var oldType = UUID.randomUUID();
+        var newType = UUID.randomUUID();
+        var preparedActor = Actor.builder().id(newActor).name("Diễn viên B").importPrepared(true).build();
+        var preparedType = FilmType.builder().id(newType).name("Phiêu lưu").importPrepared(true).build();
+        when(actors.findAllByNameIgnoreCaseAndIsDeletedFalse("Diễn viên A"))
+                .thenReturn(List.of(Actor.builder().id(oldActor).name("Diễn viên A").build()));
+        when(actors.findAllByNameIgnoreCaseAndIsDeletedFalse("Diễn viên B"))
+                .thenReturn(List.of(), List.of(preparedActor));
+        when(actors.save(any(Actor.class))).thenAnswer(call -> {
+            Actor actor = call.getArgument(0);
+            assertEquals("Diễn viên B", actor.getName());
+            assertEquals(Boolean.TRUE, actor.getImportPrepared());
+            return preparedActor;
+        });
+        when(types.findByNameIgnoreCaseAndIsDeletedFalse("Hành động"))
+                .thenReturn(Optional.of(FilmType.builder().id(oldType).name("Hành động").build()));
+        when(types.findByNameIgnoreCaseAndIsDeletedFalse("Phiêu lưu"))
+                .thenReturn(Optional.empty(), Optional.of(preparedType));
+        when(types.save(any(FilmType.class))).thenAnswer(call -> {
+            FilmType type = call.getArgument(0);
+            assertEquals("Phiêu lưu", type.getName());
+            assertEquals(Boolean.TRUE, type.getImportPrepared());
+            return preparedType;
+        });
+        var draft = new ImportedFilm("CINESTAR", "https://example.test/movie", "phim mau", "Phim mẫu",
+                "Đạo diễn A", "Diễn viên A; Diễn viên B, diễn viên b", "Hành động, Phiêu lưu",
+                "100 phút", "Việt Nam", "Tiếng Việt", "T13", "12/12/2026", "Nội dung", "", "");
+        var prepared = catalog.prepare(draft);
+        assertEquals(List.of(oldActor, newActor), prepared.actors().stream().map(FilmImportCatalog.CatalogOption::id).toList());
+        assertEquals(List.of(oldType, newType), prepared.types().stream().map(FilmImportCatalog.CatalogOption::id).toList());
+        assertEquals(prepared, catalog.prepare(draft));
+        verify(actors).save(any(Actor.class));
+        verify(types).save(any(FilmType.class));
+        assertEquals(2, draft.getPreparedActorIds().size());
+        assertEquals(2, draft.getPreparedTypeIds().size());
+        draft.markReviewed();
+        assertEquals(0, draft.getPreparedActorIds().size());
+        assertEquals(0, draft.getPreparedTypeIds().size());
+    }
+
     @Test
     void onlySystemAdminCanListApproveOrDismissDrafts() {
         var drafts = mock(ImportedFilmRepository.class);
         var films = mock(FilmService.class);
         var jobs = mock(FilmImportJobs.class);
-        var controller = new FilmImportController(drafts, films, jobs, null);
+        var controller = new FilmImportController(drafts, films, jobs, null, null);
         var draftId = UUID.randomUUID();
         for (String role : List.of("MANAGER", "STAFF", "CUSTOMER", "")) {
             var request = new MockHttpServletRequest();
             if (!role.isEmpty()) request.addHeader(HeaderNames.X_USER_ROLE, role);
-            assertThrows(BusinessException.class, () -> controller.list(0, request));
+            assertThrows(BusinessException.class, () -> controller.list(0, "", "", request));
             assertThrows(BusinessException.class, () -> controller.approve(draftId, new CreateFilmRequest(), request));
+            assertThrows(BusinessException.class, () -> controller.prepare(draftId, request));
             assertThrows(BusinessException.class, () -> controller.dismiss(draftId, request));
             assertThrows(BusinessException.class, () -> controller.runNow(request));
         }
         verifyNoInteractions(drafts, films, jobs);
-        when(drafts.findByReviewedAtIsNull(any())).thenReturn(Page.empty());
+        when(drafts.searchPending(any(), any(), any())).thenReturn(Page.empty());
         var admin = new MockHttpServletRequest();
         admin.addHeader(HeaderNames.X_USER_ROLE, "ADMIN");
-        assertEquals(200, controller.list(0, admin).getStatusCode().value());
+        assertEquals(200, controller.list(0, "", "", admin).getStatusCode().value());
     }
 
     @Test

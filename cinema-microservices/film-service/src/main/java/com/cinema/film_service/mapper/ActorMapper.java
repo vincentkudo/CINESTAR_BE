@@ -14,6 +14,7 @@ public interface ActorMapper {
 
     @Mapping(target = "id", ignore = true)
     @Mapping(target = "isDeleted", ignore = true)
+    @Mapping(target = "importPrepared", ignore = true)
     @Mapping(target = "timeCreated", ignore = true)
     @Mapping(target = "timeUpdated", ignore = true)
     @Mapping(target = "films", ignore = true)
@@ -21,6 +22,7 @@ public interface ActorMapper {
 
     @Mapping(target = "id", ignore = true)
     @Mapping(target = "isDeleted", ignore = true)
+    @Mapping(target = "importPrepared", ignore = true)
     @Mapping(target = "timeCreated", ignore = true)
     @Mapping(target = "timeUpdated", ignore = true)
     @Mapping(target = "films", ignore = true)

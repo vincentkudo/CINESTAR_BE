@@ -2,11 +2,17 @@ package com.cinema.film_service.imports;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import jakarta.persistence.Column;
+import jakarta.persistence.CollectionTable;
+import jakarta.persistence.ElementCollection;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
 import jakarta.persistence.Table;
 import java.time.Instant;
+import java.util.Collection;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.UUID;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -14,7 +20,7 @@ import lombok.NoArgsConstructor;
 
 @Entity
 @Table(name = "film_import_drafts")
-@JsonIgnoreProperties({"titleKey", "reviewedAt"})
+@JsonIgnoreProperties({"titleKey", "reviewedAt", "preparedActorIds", "preparedTypeIds"})
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class ImportedFilm {
@@ -46,12 +52,29 @@ public class ImportedFilm {
     private Boolean possibleDuplicate;
     private Instant reviewedAt;
 
+    @ElementCollection
+    @CollectionTable(name = "film_import_prepared_actors", joinColumns = @JoinColumn(name = "draft_id"))
+    @Column(name = "actor_id", nullable = false)
+    private Set<UUID> preparedActorIds = new HashSet<>();
+
+    @ElementCollection
+    @CollectionTable(name = "film_import_prepared_types", joinColumns = @JoinColumn(name = "draft_id"))
+    @Column(name = "type_id", nullable = false)
+    private Set<UUID> preparedTypeIds = new HashSet<>();
+
+    void trackPreparedCatalog(Collection<UUID> actors, Collection<UUID> types) {
+        preparedActorIds.addAll(actors);
+        preparedTypeIds.addAll(types);
+    }
+
     void markPossibleDuplicate() {
         possibleDuplicate = true;
     }
 
     void markReviewed() {
         reviewedAt = Instant.now();
+        preparedActorIds.clear();
+        preparedTypeIds.clear();
     }
 
     ImportedFilm(String source, String sourceUrl, String titleKey, String title, String director, String actors,

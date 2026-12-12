@@ -54,6 +54,7 @@ public enum ErrorCode {
         REVIEW_MEDIA_LIMIT_EXCEEDED("4436", "Mỗi đánh giá chỉ được tối đa 5 media", HttpStatus.BAD_REQUEST),
         COMMENT_CONTENT_REQUIRED("4437", "Nội dung bình luận không được để trống", HttpStatus.BAD_REQUEST),
         COMMENT_MEDIA_LIMIT_EXCEEDED("4438", "Mỗi bình luận chỉ được tối đa 5 media", HttpStatus.BAD_REQUEST),
+        FILM_IMPORT_AMBIGUOUS_ACTOR("4440", "Có diễn viên trùng tên. Vui lòng chọn dàn diễn viên trong danh mục trước khi duyệt.", HttpStatus.CONFLICT),
         INVALID_FORMAT("9007", "Invalid format", HttpStatus.BAD_REQUEST),
         INTERNAL_ERROR("9500", "Internal server error", HttpStatus.INTERNAL_SERVER_ERROR),
         DATABASE_ERROR("9501", "Database error", HttpStatus.INTERNAL_SERVER_ERROR),

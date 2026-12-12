@@ -81,6 +81,7 @@ spring.kafka:
 film.import:
   cinestar-cron: "${FILM_IMPORT_CINESTAR_CRON:0 0 0 * * *}"
   cgv-cron: "${FILM_IMPORT_CGV_CRON:0 0 0 * * *}"
+  catalog-cleanup-cron: "${FILM_IMPORT_CATALOG_CLEANUP_CRON:0 0 3 * * *}"
   limit: ${FILM_IMPORT_LIMIT:100}
 
 film.search:

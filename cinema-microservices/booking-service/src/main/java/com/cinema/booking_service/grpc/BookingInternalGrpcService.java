@@ -397,7 +397,7 @@ public class BookingInternalGrpcService extends BookingInternalServiceGrpc.Booki
         try {
             boolean booked = bookingRepository.existsByShowtimeIdAndIsDeletedFalseAndBookingStatusIn(
                     showtimeId,
-                    EnumSet.of(BookingStatus.PENDING, BookingStatus.RESERVED, BookingStatus.CONFIRMED));
+                EnumSet.of(BookingStatus.RESERVED, BookingStatus.CONFIRMED));
 
             responseObserver.onNext(CheckShowtimeBookedReply.newBuilder()
                     .setSuccess(true)
@@ -449,7 +449,7 @@ public class BookingInternalGrpcService extends BookingInternalServiceGrpc.Booki
             Set<String> locked = bookingSeatItemRepository.findActiveLockedSeatCodesByShowtimeAndStatuses(
                             showtimeId,
                             normalizedSeatCodes,
-                            EnumSet.of(BookingStatus.RESERVED, BookingStatus.PENDING),
+                            BookingStatus.HELD_SEAT_STATUSES,
                             now)
                     .stream()
                     .collect(Collectors.toSet());
@@ -524,7 +524,7 @@ public class BookingInternalGrpcService extends BookingInternalServiceGrpc.Booki
 
             boolean hasActiveBooking = bookingRepository.existsByShowtimeIdInAndIsDeletedFalseAndBookingStatusIn(
                     showtimeIds,
-                    EnumSet.of(BookingStatus.PENDING, BookingStatus.RESERVED, BookingStatus.CONFIRMED));
+                    EnumSet.of(BookingStatus.RESERVED, BookingStatus.CONFIRMED));
 
             responseObserver.onNext(HasActiveBookingByShowtimeIdsReply.newBuilder()
                     .setSuccess(true)

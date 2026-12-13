@@ -11,7 +11,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
-import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -27,7 +26,7 @@ public class BookingExpirationServiceImpl implements BookingExpirationService {
     public List<ExpiredBookingRelease> expireDueBookings(LocalDateTime now) {
         List<Booking> dueBookings = bookingRepository.findDueBookingsForExpiration(
                 now,
-                EnumSet.of(BookingStatus.PENDING, BookingStatus.RESERVED));
+                BookingStatus.HELD_SEAT_STATUSES);
 
         List<ExpiredBookingRelease> releases = new ArrayList<>();
         for (Booking booking : dueBookings) {
@@ -49,8 +48,7 @@ public class BookingExpirationServiceImpl implements BookingExpirationService {
         if (booking == null || Boolean.TRUE.equals(booking.getIsDeleted())) {
             return false;
         }
-        if (booking.getBookingStatus() != BookingStatus.PENDING
-                && booking.getBookingStatus() != BookingStatus.RESERVED) {
+        if (booking.getBookingStatus() != BookingStatus.RESERVED) {
             return false;
         }
         return booking.getReservedUntil() != null && !booking.getReservedUntil().isAfter(now);

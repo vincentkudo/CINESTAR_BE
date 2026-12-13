@@ -7,7 +7,6 @@ import java.math.BigDecimal;
 @Builder
 public record BookingRevenueSummaryResponse(
         long totalBookings,
-        long pendingCount,
         long reservedCount,
         long confirmedCount,
         long expiredCount,

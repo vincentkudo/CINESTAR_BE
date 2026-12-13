@@ -142,9 +142,6 @@ public class Booking {
         if (paymentStatus == null) {
             paymentStatus = PaymentStatus.UNPAID;
         }
-        if (bookingStatus == null) {
-            bookingStatus = BookingStatus.PENDING;
-        }
         if (ticketSubtotal == null) {
             ticketSubtotal = BigDecimal.ZERO;
         }

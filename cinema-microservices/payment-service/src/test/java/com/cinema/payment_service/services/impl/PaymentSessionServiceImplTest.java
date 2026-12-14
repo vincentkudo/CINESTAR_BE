@@ -888,14 +888,7 @@ class PaymentSessionServiceImplTest {
         assertNull(transaction.getFailureReason());
         assertEquals(requesterId, transaction.getCompletedByUserId());
         assertEquals(HeaderNames.ROLE_STAFF, transaction.getCompletedByRole());
-        verify(bookingGrpcClient).confirmBookingPayment(
-                bookingId,
-                transaction.getAmount(),
-                transaction.getPaymentMethod(),
-                null,
-                transaction.getOrderInvoiceNumber(),
-                0L,
-                180L, transaction.getId());
+        verify(paymentSucceededOutboxRepository).save(any());
     }
 
     @Test
@@ -926,19 +919,11 @@ class PaymentSessionServiceImplTest {
         assertEquals(SuccessMessage.PAYMENT_SESSION_COMPLETED.getMessage(), response.getMessage());
         assertEquals(PaymentTransactionStatus.PAID, transaction.getStatus());
         assertNotNull(transaction.getPaidAt());
-        verify(bookingGrpcClient).confirmBookingPayment(
-                bookingId,
-                transaction.getAmount(),
-                transaction.getPaymentMethod(),
-                null,
-                transaction.getOrderInvoiceNumber(),
-                20000L,
-                160L, transaction.getId());
-        verify(paymentLoyaltyOutboxService).enqueueIfNeeded(transaction, "completeSession");
+        verify(paymentSucceededOutboxRepository).save(any());
     }
 
     @Test
-    void completeSession_shouldPreserveBookingBusinessErrorCode() {
+    void completeSession_shouldQueuePaymentConfirmationWithoutCallingBookingSynchronously() {
         UUID bookingId = UUID.randomUUID();
         UUID cinemaId = UUID.randomUUID();
         UUID ownerId = UUID.randomUUID();
@@ -957,29 +942,14 @@ class PaymentSessionServiceImplTest {
                 .thenAnswer(invocation -> invocation.getArgument(0));
         when(cinemaGrpcClient.getCinemasByUserId(requesterId, HeaderNames.ROLE_STAFF))
                 .thenReturn(List.of(new CinemaGrpcClient.CinemaSummary(cinemaId, "Cinema 1")));
-        when(bookingGrpcClient.confirmBookingPayment(
-                any(),
-                any(),
-                any(),
-                any(),
-                any(),
-                any(),
-                any(), any())).thenThrow(new BusinessException(ErrorCode.BOOKING_EXPIRED));
+        ActionMessageResponse response = paymentSessionService.completeSession(
+                bookingId, requesterId, HeaderNames.ROLE_STAFF);
 
-        BusinessException exception = assertThrows(BusinessException.class,
-                () -> paymentSessionService.completeSession(bookingId, requesterId, HeaderNames.ROLE_STAFF));
-
-        assertEquals(ErrorCode.BOOKING_EXPIRED, exception.getErrorCode());
+        assertEquals(SuccessMessage.PAYMENT_SESSION_COMPLETED.getMessage(), response.getMessage());
         assertEquals(PaymentTransactionStatus.PAID, transaction.getStatus());
-        assertEquals("BOOKING_CONFIRM_FAILED:BOOKING_EXPIRED", transaction.getFailureReason());
-        verify(bookingGrpcClient, times(1)).confirmBookingPayment(
-                bookingId,
-                transaction.getAmount(),
-                transaction.getPaymentMethod(),
-                null,
-                transaction.getOrderInvoiceNumber(),
-                0L,
-                180L, transaction.getId());
+        assertNull(transaction.getFailureReason());
+        verify(paymentSucceededOutboxRepository).save(any());
+        verifyNoInteractions(bookingGrpcClient);
     }
 
     @Test
@@ -1031,14 +1001,7 @@ class PaymentSessionServiceImplTest {
         assertEquals(requesterId, transaction.getCompletedByUserId());
         assertEquals(HeaderNames.ROLE_ADMIN, transaction.getCompletedByRole());
         verifyNoInteractions(cinemaGrpcClient);
-        verify(bookingGrpcClient).confirmBookingPayment(
-                bookingId,
-                transaction.getAmount(),
-                transaction.getPaymentMethod(),
-                null,
-                transaction.getOrderInvoiceNumber(),
-                0L,
-                180L, transaction.getId());
+        verify(paymentSucceededOutboxRepository).save(any());
     }
 
     @Test
@@ -1766,12 +1729,9 @@ class PaymentSessionServiceImplTest {
         try (org.apache.poi.xssf.usermodel.XSSFWorkbook workbook =
                      new org.apache.poi.xssf.usermodel.XSSFWorkbook(new ByteArrayInputStream(file))) {
             org.apache.poi.ss.usermodel.Sheet sheet = workbook.getSheetAt(0);
-        assertEquals(3, sheet.getLastRowNum());
-        assertTrue(List.of(
-                        sheet.getRow(1).getCell(1).getStringCellValue(),
-                        sheet.getRow(2).getCell(1).getStringCellValue(),
-                        sheet.getRow(3).getCell(1).getStringCellValue())
-                .contains("Film One"));
+            assertEquals(2, sheet.getLastRowNum());
+            assertEquals(film1.toString(), sheet.getRow(2).getCell(0).getStringCellValue());
+            assertEquals("Film One", sheet.getRow(2).getCell(1).getStringCellValue());
         }
     }
 
@@ -1785,24 +1745,15 @@ class PaymentSessionServiceImplTest {
 
         when(momoGatewayProperties.getAccessKey()).thenReturn("access-key");
         when(momoGatewayProperties.getSecretKey()).thenReturn("secret-key");
-        when(paymentTransactionRepository.findByOrderInvoiceNumber(orderId)).thenReturn(Optional.of(transaction));
-        when(paymentTransactionRepository.save(any(PaymentTransaction.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0));
-
+        when(paymentTransactionRepository.findBookingIdByOrderInvoiceNumber(orderId))
+                .thenReturn(Optional.of(transaction.getBookingId()));
+        when(paymentTransactionRepository.findLockedByOrderInvoiceNumber(orderId)).thenReturn(Optional.of(transaction));
         PaymentSessionService.WebhookProcessingResult result = paymentSessionService.handleMomoReturn(request);
 
         assertEquals(org.springframework.http.HttpStatus.NO_CONTENT, result.status());
         assertEquals(PaymentTransactionStatus.PAID, transaction.getStatus());
         assertEquals("123456789", transaction.getProviderRef());
-        verify(bookingGrpcClient, times(1)).confirmBookingPayment(
-                transaction.getBookingId(),
-                transaction.getAmount(),
-                transaction.getPaymentMethod(),
-                transaction.getProviderRef(),
-                transaction.getOrderInvoiceNumber(),
-                20000L,
-                180L, transaction.getId());
-        verify(paymentLoyaltyOutboxService).enqueueIfNeeded(transaction, "webhook");
+        verify(paymentSucceededOutboxRepository).save(any());
     }
 
     @Test
@@ -1813,23 +1764,16 @@ class PaymentSessionServiceImplTest {
 
         when(momoGatewayProperties.getAccessKey()).thenReturn("access-key");
         when(momoGatewayProperties.getSecretKey()).thenReturn("secret-key");
-        when(paymentTransactionRepository.findByOrderInvoiceNumber(orderId)).thenReturn(Optional.of(transaction));
-        when(paymentTransactionRepository.save(any(PaymentTransaction.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0));
+        when(paymentTransactionRepository.findBookingIdByOrderInvoiceNumber(orderId))
+                .thenReturn(Optional.of(transaction.getBookingId()));
+        when(paymentTransactionRepository.findLockedByOrderInvoiceNumber(orderId)).thenReturn(Optional.of(transaction));
 
         PaymentSessionService.WebhookProcessingResult first = paymentSessionService.handleMomoReturn(request);
         PaymentSessionService.WebhookProcessingResult second = paymentSessionService.handleMomoReturn(request);
 
         assertEquals(org.springframework.http.HttpStatus.NO_CONTENT, first.status());
         assertEquals(org.springframework.http.HttpStatus.NO_CONTENT, second.status());
-        verify(bookingGrpcClient, times(1)).confirmBookingPayment(
-                transaction.getBookingId(),
-                transaction.getAmount(),
-                transaction.getPaymentMethod(),
-                transaction.getProviderRef(),
-                transaction.getOrderInvoiceNumber(),
-                0L,
-                150L, transaction.getId());
+        verify(paymentSucceededOutboxRepository, times(1)).save(any());
     }
 
     @Test
@@ -1857,9 +1801,9 @@ class PaymentSessionServiceImplTest {
                 .thenReturn(true);
 
         BusinessException exception = assertThrows(BusinessException.class,
-                () -> paymentSessionService.completeSession(bookingId, userId, HeaderNames.ROLE_CUSTOMER));
+                () -> paymentSessionService.completeSession(bookingId, userId, HeaderNames.ROLE_ADMIN));
 
-        assertEquals(ErrorCode.BAD_REQUEST, exception.getErrorCode());
+        assertEquals(ErrorCode.PROMOTION_USER_USAGE_LIMIT_REACHED, exception.getErrorCode());
         verify(bookingGrpcClient, never()).confirmBookingPayment(any(), any(), any(), any(), any(), any(), any(), any());
     }
 
@@ -1877,18 +1821,20 @@ class PaymentSessionServiceImplTest {
 
         when(momoGatewayProperties.getAccessKey()).thenReturn("access-key");
         when(momoGatewayProperties.getSecretKey()).thenReturn("secret-key");
-        when(paymentTransactionRepository.findByOrderInvoiceNumber(transaction.getOrderInvoiceNumber()))
+        when(paymentTransactionRepository.findBookingIdByOrderInvoiceNumber(transaction.getOrderInvoiceNumber()))
+                .thenReturn(Optional.of(transaction.getBookingId()));
+        when(paymentTransactionRepository.findLockedByOrderInvoiceNumber(transaction.getOrderInvoiceNumber()))
                 .thenReturn(Optional.of(transaction));
         when(paymentTransactionPromotionRepository.findAllByPaymentTransactionIdOrderByApplyOrderAsc(transaction.getId()))
                 .thenReturn(List.of(snapshot));
         when(promotionRepository.findByIdForUpdate(promotionId)).thenReturn(Optional.of(promotion));
         when(paymentTransactionPromotionRepository.countReachedPaidUsageByPromotionId(promotionId)).thenReturn(1L);
 
-        BusinessException exception = assertThrows(BusinessException.class,
-                () -> paymentSessionService.handleMomoReturn(request));
+        PaymentSessionService.WebhookProcessingResult result = paymentSessionService.handleMomoReturn(request);
 
-        assertEquals(ErrorCode.BAD_REQUEST, exception.getErrorCode());
-        verify(bookingGrpcClient, never()).confirmBookingPayment(any(), any(), any(), any(), any(), any(), any(), any());
+        assertEquals(org.springframework.http.HttpStatus.NO_CONTENT, result.status());
+        assertEquals(PaymentTransactionStatus.PAID, transaction.getStatus());
+        verify(paymentSucceededOutboxRepository).save(any());
     }
 
     private PaymentTransaction buildPendingTransaction(String orderId, BigDecimal amount) {

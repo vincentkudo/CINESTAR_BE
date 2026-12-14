@@ -552,7 +552,7 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
     @Transactional(readOnly = true)
     public byte[] exportFilmRevenueReport(FilmRevenueReportRequest request, HttpServletRequest httpRequest) {
         validateFilmRevenueReportRequest(request);
-        List<FilmRevenueItemResponse> pageRequestFilteredItems = applyFilmRevenuePageRequest(
+        List<FilmRevenueItemResponse> pageRequestFilteredItems = filterFilmRevenueItems(
                 loadFilmRevenueItems(request, httpRequest),
                 request.getPageRequest());
         List<FilmRevenueItemResponse> selectedItems = filterSelectedFilmRevenueItems(
@@ -1609,11 +1609,22 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
     private List<FilmRevenueItemResponse> applyFilmRevenuePageRequest(
             List<FilmRevenueItemResponse> items,
             PageRequest<FilmRevenueField> request) {
+        List<FilmRevenueItemResponse> filtered = filterFilmRevenueItems(items, request);
+        filtered.sort(buildFilmRevenueComparator(request == null ? null : request.getSortBy()));
+        return filtered;
+    }
+
+    private List<FilmRevenueItemResponse> filterFilmRevenueItems(
+            List<FilmRevenueItemResponse> items,
+            PageRequest<FilmRevenueField> request) {
         if (items == null || items.isEmpty()) {
             return List.of();
         }
 
         List<FilmRevenueItemResponse> filtered = new ArrayList<>(items);
+        if (request == null) {
+            return filtered;
+        }
         String keyword = request.getNormalizedKeyword();
         if (keyword != null) {
             filtered = filtered.stream()
@@ -1630,7 +1641,6 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
             filtered = new ArrayList<>(filtered);
         }
 
-        filtered.sort(buildFilmRevenueComparator(request.getSortBy()));
         return filtered;
     }
 

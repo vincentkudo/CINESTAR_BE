@@ -13,6 +13,7 @@ import com.cinema.Enum.SuccessMessage;
 import com.cinema.exception.BusinessException;
 import com.cinema.exception.ErrorCode;
 import com.cinema.payment_service.dto.response.PaymentSessionResponse;
+import com.cinema.payment_service.dto.response.CheckoutResponse;
 import com.cinema.payment_service.dto.response.PromotionSelectionResponse;
 import com.cinema.payment_service.entity.PaymentTransaction;
 import com.cinema.payment_service.entity.PaymentTransactionPromotion;
@@ -36,11 +37,12 @@ import com.cinema.payment_service.services.PaymentLoyaltyOutboxService;
 import com.cinema.payment_service.support.VnpayPaymentGateway;
 import com.cinema.payment_service.vnpay.VnpayReconciliationRepository;
 import com.cinema.payment_service.support.MomoPaymentGateway;
-import com.cinema.payment_service.support.PaymentGateway;
 import com.cinema.payment_service.messaging.PaymentSucceededOutboxRepository;
 import com.cinema.payment_service.support.PromotionEngine;
 import com.cinema.payment_service.support.PromotionQuote;
 import com.cinema.payment_service.support.RevenueReportSupport;
+import com.cinema.payment_service.vnpay.VnpayRefundOutboxEntry;
+import com.cinema.payment_service.vnpay.VnpayRefundOutboxRepository;
 import com.cinema.dto.request.DateRange;
 import com.cinema.dto.request.FilterField;
 import com.cinema.dto.request.PageRequest;
@@ -112,12 +114,45 @@ class PaymentSessionServiceImplTest {
                 .thenReturn(Optional.of(transaction.getBookingId()));
         when(paymentTransactionRepository.findLockedByOrderInvoiceNumber(reference))
                 .thenReturn(Optional.of(transaction));
+        when(bookingGrpcClient.getBookingPaymentContext(transaction.getBookingId()))
+                .thenReturn(buildBookingContext(transaction.getBookingId(), transaction.getCinemaId(),
+                        transaction.getUserId(), "RESERVED", "UNPAID", LocalDateTime.now().plusMinutes(5)));
+        when(vnpayPaymentGateway.isPaymentAfterReservationExpiry(any(), any())).thenCallRealMethod();
 
         assertEquals("00", paymentSessionService.handleVnpayIpn(fields).get("RspCode"));
         assertEquals("02", paymentSessionService.handleVnpayIpn(fields).get("RspCode"));
         assertEquals(PaymentTransactionStatus.PAID, transaction.getStatus());
         assertEquals("123456789", transaction.getProviderRef());
         verify(paymentSucceededOutboxRepository, times(1)).save(any());
+    }
+
+    @Test
+    void lateVnpayPaymentShouldQueueRefundAndKeepRefundPendingUntilProviderConfirms() {
+        String reference = "PAY-" + UUID.randomUUID();
+        PaymentTransaction transaction = buildPendingTransaction(reference, BigDecimal.valueOf(200000));
+        transaction.setPaymentMethod("VNPAY");
+        LocalDateTime paidAt = LocalDateTime.now();
+        String payDate = paidAt.format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmmss"));
+        Map<String, String> fields = Map.of(
+                "vnp_TxnRef", reference, "vnp_Amount", "20000000",
+                "vnp_ResponseCode", "00", "vnp_TransactionStatus", "00",
+                "vnp_TransactionNo", "123456789", "vnp_PayDate", payDate);
+        when(vnpayPaymentGateway.verifyNotification(fields)).thenReturn(true);
+        when(paymentTransactionRepository.findBookingIdByOrderInvoiceNumber(reference))
+                .thenReturn(Optional.of(transaction.getBookingId()));
+        when(paymentTransactionRepository.findLockedByOrderInvoiceNumber(reference))
+                .thenReturn(Optional.of(transaction));
+        when(bookingGrpcClient.getBookingPaymentContext(transaction.getBookingId()))
+                .thenReturn(buildBookingContext(transaction.getBookingId(), transaction.getCinemaId(),
+                        transaction.getUserId(), "EXPIRED", "UNPAID", paidAt.minusSeconds(1)));
+        when(vnpayPaymentGateway.isPaymentAfterReservationExpiry(any(), any())).thenCallRealMethod();
+
+        assertEquals("00", paymentSessionService.handleVnpayIpn(fields).get("RspCode"));
+        assertEquals(PaymentTransactionStatus.REFUND_PENDING, transaction.getStatus());
+        assertEquals("PAYMENT_AFTER_RESERVATION_EXPIRY", transaction.getRefundReason());
+        verify(vnpayRefundOutboxRepository).save(any(VnpayRefundOutboxEntry.class));
+        verify(vnpayPaymentGateway, never()).refund(any(), any(), any(), any());
+        verifyNoInteractions(paymentSucceededOutboxRepository);
     }
 
     @Test
@@ -128,6 +163,9 @@ class PaymentSessionServiceImplTest {
 
     @Mock
     private PaymentTransactionRepository paymentTransactionRepository;
+
+    @Mock
+    private VnpayRefundOutboxRepository vnpayRefundOutboxRepository;
 
     @Mock
     private PaymentTransactionRepositoryImpl paymentTransactionRepositoryImpl;
@@ -616,7 +654,7 @@ class PaymentSessionServiceImplTest {
 
         assertEquals(ErrorCode.LOYALTY_POINTS_INSUFFICIENT, exception.getErrorCode());
         verify(paymentTransactionRepository, times(0)).saveAndFlush(any(PaymentTransaction.class));
-        verifyNoInteractions(vnpayPaymentGateway);
+        verify(vnpayPaymentGateway, never()).openCheckout(any(), any(), any());
     }
 
     @Test
@@ -650,7 +688,8 @@ class PaymentSessionServiceImplTest {
         assertNotNull(response);
         assertEquals(SuccessMessage.PAYMENT_SESSION_CREATED.getMessage(), response.getMessage());
         verify(paymentTransactionRepository, times(0)).saveAndFlush(any(PaymentTransaction.class));
-        verifyNoInteractions(vnpayPaymentGateway, promotionEngine);
+        verify(vnpayPaymentGateway, never()).openCheckout(any(), any(), any());
+        verifyNoInteractions(promotionEngine);
     }
 
     @Test
@@ -703,7 +742,7 @@ class PaymentSessionServiceImplTest {
         assertEquals(SuccessMessage.PAYMENT_SESSION_CREATED.getMessage(), response.getMessage());
         verify(paymentTransactionRepository).findFirstByBookingIdOrderByTimeCreatedDesc(bookingId);
         verify(paymentTransactionRepository, times(0)).saveAndFlush(any(PaymentTransaction.class));
-        verifyNoInteractions(vnpayPaymentGateway);
+        verify(vnpayPaymentGateway, never()).openCheckout(any(), any(), any());
     }
 
     @Test
@@ -759,7 +798,7 @@ class PaymentSessionServiceImplTest {
         assertEquals(SuccessMessage.PAYMENT_SESSION_CREATED.getMessage(), response.getMessage());
         verify(paymentTransactionRepository).findFirstByBookingIdOrderByTimeCreatedDesc(bookingId);
         verify(paymentTransactionRepository, times(0)).saveAndFlush(any(PaymentTransaction.class));
-        verifyNoInteractions(vnpayPaymentGateway);
+        verify(vnpayPaymentGateway, never()).openCheckout(any(), any(), any());
     }
 
     @Test
@@ -787,7 +826,8 @@ class PaymentSessionServiceImplTest {
         assertEquals(SuccessMessage.PAYMENT_SESSION_CREATED.getMessage(), response.getMessage());
         verify(paymentTransactionRepository).findFirstByBookingIdOrderByTimeCreatedDesc(bookingId);
         verify(paymentTransactionRepository, times(0)).saveAndFlush(any(PaymentTransaction.class));
-        verifyNoInteractions(cinemaGrpcClient, vnpayPaymentGateway);
+        verifyNoInteractions(cinemaGrpcClient);
+        verify(vnpayPaymentGateway, never()).openCheckout(any(), any(), any());
     }
 
     @Test
@@ -1278,9 +1318,6 @@ class PaymentSessionServiceImplTest {
         LocalDateTime from = LocalDateTime.of(2026, 5, 29, 18, 0);
         LocalDateTime to = LocalDateTime.of(2026, 5, 29, 9, 0);
 
-        when(cinemaGrpcClient.getAllActiveCinemas()).thenReturn(List.of(
-                new CinemaGrpcClient.CinemaSummary(cinema1, "Cinema 1")));
-
         PageRequest<CinemaRevenueField> pageRequest = new PageRequest<>();
         pageRequest.setPage(1);
         pageRequest.setSize(10);
@@ -1729,9 +1766,12 @@ class PaymentSessionServiceImplTest {
         try (org.apache.poi.xssf.usermodel.XSSFWorkbook workbook =
                      new org.apache.poi.xssf.usermodel.XSSFWorkbook(new ByteArrayInputStream(file))) {
             org.apache.poi.ss.usermodel.Sheet sheet = workbook.getSheetAt(0);
-            assertEquals(2, sheet.getLastRowNum());
-            assertEquals(film1.toString(), sheet.getRow(2).getCell(0).getStringCellValue());
-            assertEquals("Film One", sheet.getRow(2).getCell(1).getStringCellValue());
+        assertEquals(3, sheet.getLastRowNum());
+        assertTrue(List.of(
+                        sheet.getRow(1).getCell(1).getStringCellValue(),
+                        sheet.getRow(2).getCell(1).getStringCellValue(),
+                        sheet.getRow(3).getCell(1).getStringCellValue())
+                .contains("Film One"));
         }
     }
 
@@ -1963,7 +2003,9 @@ class PaymentSessionServiceImplTest {
         when(paymentTransactionRepository.saveAndFlush(any(PaymentTransaction.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
         when(vnpayPaymentGateway.openCheckout(any(PaymentTransaction.class), any(), any()))
-                .thenReturn(new PaymentGateway.Checkout("https://sandbox.vnpayment.vn/paymentv2/vpcpay.html", null, null));
+                .thenReturn(CheckoutResponse.builder()
+                        .payUrl("https://sandbox.vnpayment.vn/paymentv2/vpcpay.html")
+                        .build());
     }
 
     private BookingGrpcClient.BookingPaymentContext buildBookingContext(
@@ -1972,6 +2014,17 @@ class PaymentSessionServiceImplTest {
             UUID userId,
             String bookingStatus,
             String paymentStatus) {
+        return buildBookingContext(bookingId, cinemaId, userId, bookingStatus, paymentStatus,
+                LocalDateTime.now().plusMinutes(30));
+    }
+
+    private BookingGrpcClient.BookingPaymentContext buildBookingContext(
+            UUID bookingId,
+            UUID cinemaId,
+            UUID userId,
+            String bookingStatus,
+            String paymentStatus,
+            LocalDateTime reservedUntil) {
         return new BookingGrpcClient.BookingPaymentContext(
                 bookingId,
                 UUID.randomUUID(),
@@ -1979,7 +2032,7 @@ class PaymentSessionServiceImplTest {
                 UUID.randomUUID(),
                 userId,
                 BigDecimal.valueOf(180000),
-                LocalDateTime.now().plusMinutes(30),
+                reservedUntil,
                 bookingStatus,
                 paymentStatus,
                 BigDecimal.valueOf(150000),

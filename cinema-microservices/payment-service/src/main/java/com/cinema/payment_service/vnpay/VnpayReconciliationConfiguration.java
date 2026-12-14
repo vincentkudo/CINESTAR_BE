@@ -16,6 +16,14 @@ class VnpayReconciliationConfiguration {
         return scheduler;
     }
 
+    @Bean(defaultCandidate = false)
+    ThreadPoolTaskScheduler vnpayRefundScheduler() {
+        var scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setPoolSize(2);
+        scheduler.setThreadNamePrefix("vnpay-refund-");
+        return scheduler;
+    }
+
     @Bean
     NewTopic vnpayReconciliationReviewTopic() {
         return TopicBuilder.name(VnpayReconciliationWorker.REVIEW_TOPIC).partitions(3).replicas(1).build();

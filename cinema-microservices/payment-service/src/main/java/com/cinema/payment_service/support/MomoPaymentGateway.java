@@ -5,6 +5,7 @@ import com.cinema.exception.ErrorCode;
 import com.cinema.payment_service.config.MomoGatewayProperties;
 import com.cinema.payment_service.dto.momo.MomoCreatePaymentResponse;
 import com.cinema.payment_service.dto.momo.MomoIpnRequest;
+import com.cinema.payment_service.dto.response.CheckoutResponse;
 import com.cinema.payment_service.entity.PaymentTransaction;
 import com.cinema.payment_service.grpc.BookingGrpcClient.BookingPaymentContext;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -41,9 +42,13 @@ public class MomoPaymentGateway implements PaymentGateway {
     public String paymentMethod() { return "MOMO_QR"; }
 
     @Override
-    public Checkout openCheckout(PaymentTransaction transaction, BookingPaymentContext booking, String clientIp) {
+    public CheckoutResponse openCheckout(PaymentTransaction transaction, BookingPaymentContext booking, String clientIp) {
         MomoCheckoutResult result = createCheckout(transaction, booking);
-        return new Checkout(result.payUrl(), result.requestPayloadJson(), result.responsePayloadJson());
+        return CheckoutResponse.builder()
+                .payUrl(result.payUrl())
+                .requestPayloadJson(result.requestPayloadJson())
+                .responsePayloadJson(result.responsePayloadJson())
+                .build();
     }
 
     @PostConstruct

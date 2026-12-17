@@ -2,13 +2,11 @@ name: ci-cd
 
 on:
   push:
-    branches:
-      - main
   workflow_dispatch:
 
 env:
   JAVA_VERSION: "17"
-  IMAGE_REPO: ghcr.io/${{ github.repository_owner }}/cinema-microservices
+  IMAGE_REPO: dangbahien
   IMAGE_TAG: ${{ github.sha }}
 
 jobs:
@@ -36,7 +34,6 @@ jobs:
     needs: test
     permissions:
       contents: read
-      packages: write
 
     strategy:
       fail-fast: false
@@ -53,6 +50,7 @@ jobs:
           - upload-service
           - email-service
           - cinema-service
+          - review-service
 
     steps:
       - name: Checkout
@@ -61,12 +59,11 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Log in to GHCR
+      - name: Log in to Docker Hub
         uses: docker/login-action@v3
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build and push ${{ matrix.service }}
         uses: docker/build-push-action@v6
@@ -88,24 +85,45 @@ jobs:
     environment: production
 
     steps:
-      - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1.0.3
+      - name: Install cloudflared
+        run: |
+          curl -fsSLo cloudflared.deb https://github.com/cloudflare/cloudflared/releases/download/2026.12.1/cloudflared-linux-amd64.deb
+          echo 'cccb00ab64ad6363f43acad755f37a167dd4942e7fe51de6e9d35f2d1afa1be0  cloudflared.deb' | sha256sum --check --status
+          sudo dpkg -i cloudflared.deb
+
+      - name: Load VPS SSH key
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.VPS_SSH_KEY }}
+
+      - name: Deploy through Cloudflare Access SSH
         env:
           IMAGE_REPO: ${{ env.IMAGE_REPO }}
           IMAGE_TAG: ${{ env.IMAGE_TAG }}
-          GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
-          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_READ_TOKEN: ${{ secrets.DOCKERHUB_READ_TOKEN }}
+          TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
           VPS_APP_DIR: ${{ secrets.VPS_APP_DIR }}
-        with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_SSH_KEY }}
-          port: ${{ secrets.VPS_SSH_PORT || 22 }}
-          envs: IMAGE_REPO,IMAGE_TAG,GHCR_USERNAME,GHCR_READ_TOKEN,VPS_APP_DIR
-          script: |
-            set -e
-            cd "$VPS_APP_DIR"
-            echo "$GHCR_READ_TOKEN" | docker login ghcr.io -u "$GHCR_USERNAME" --password-stdin
-            IMAGE_REPO="$IMAGE_REPO" IMAGE_TAG="$IMAGE_TAG" docker compose -f compose.prod.yaml pull
-            IMAGE_REPO="$IMAGE_REPO" IMAGE_TAG="$IMAGE_TAG" docker compose -f compose.prod.yaml up -d --remove-orphans
-            docker image prune -f
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF
+          Host cinema-vps
+            HostName $VPS_HOST
+            HostKeyAlias $VPS_HOST
+            User $VPS_USER
+            ProxyCommand cloudflared access ssh --hostname %h
+            BatchMode yes
+            ConnectTimeout 30
+            StrictHostKeyChecking yes
+            UserKnownHostsFile ~/.ssh/known_hosts
+          EOF
+          chmod 600 ~/.ssh/config
+          printf '%s' "$DOCKERHUB_READ_TOKEN" | ssh cinema-vps "docker login -u '$DOCKERHUB_USERNAME' --password-stdin"
+          ssh cinema-vps "cd '$VPS_APP_DIR' && git pull --ff-only && IMAGE_REPO='$IMAGE_REPO' IMAGE_TAG='$IMAGE_TAG' docker compose -f compose.prod.yaml pull && IMAGE_REPO='$IMAGE_REPO' IMAGE_TAG='$IMAGE_TAG' docker compose -f compose.prod.yaml up -d --remove-orphans && docker image prune -f"

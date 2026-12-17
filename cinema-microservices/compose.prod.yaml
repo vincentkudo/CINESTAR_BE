@@ -99,7 +99,7 @@ services:
     mem_limit: 576m
 
   film-service:
-    image: ${IMAGE_REPO}/film-service:${FILM_SERVICE_IMAGE_TAG:-${IMAGE_TAG:-dev}}
+    image: ${IMAGE_REPO}/film-service:${IMAGE_TAG:-dev}
     pull_policy: always
     environment:
       TZ: Asia/Ho_Chi_Minh

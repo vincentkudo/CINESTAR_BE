@@ -11,6 +11,8 @@ import com.cinema.booking_service.dto.response.BookingRevenueReportResponse;
 import com.cinema.booking_service.dto.response.CheckoutContextResponse;
 import com.cinema.booking_service.dto.response.ShowtimePerformanceReportResponse;
 import com.cinema.booking_service.services.BookingService;
+import com.cinema.booking_service.services.TicketCheckInService;
+import java.util.List;
 import com.cinema.controller.BaseController;
 import com.cinema.dto.request.PageRequest;
 import com.cinema.dto.response.APIResponse;
@@ -28,6 +30,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.UUID;
@@ -38,6 +41,25 @@ import java.util.UUID;
 public class BookingController extends BaseController {
 
     private final BookingService bookingService;
+    private final TicketCheckInService tickets;
+
+    @PostMapping("/tickets/check-in")
+    public ResponseEntity<APIResponse<TicketCheckInService.ScanResult>> checkIn(
+            @Valid @RequestBody TicketCheckInService.ScanRequest body, HttpServletRequest request) {
+        UUID userId = RequestAuthUtils.requireUserId(request);
+        RequestAuthUtils.requireAnyRole(request, "ADMIN", "MANAGER", "STAFF");
+        return ok(SuccessMessage.BOOKING_FETCHED,
+                tickets.checkIn(body, userId, RequestAuthUtils.requireRoleHeader(request)));
+    }
+
+    @GetMapping("/{id}/tickets")
+    public ResponseEntity<APIResponse<List<TicketCheckInService.CustomerTicket>>> myTickets(
+            @PathVariable UUID id, HttpServletRequest request) {
+        UUID userId = RequestAuthUtils.requireUserId(request);
+        return ResponseEntity.ok()
+                .header("Cache-Control", "no-store")
+                .body(ok(SuccessMessage.BOOKING_FETCHED, tickets.getMyTickets(id, userId)).getBody());
+    }
 
     @PostMapping
     public ResponseEntity<APIResponse<ActionMessageResponse>> createBooking(
@@ -63,7 +85,7 @@ public class BookingController extends BaseController {
         return ok(SuccessMessage.BOOKING_FETCHED, response);
     }
 
-    @PostMapping("/me/active/search")
+    @RequestMapping(path = "/me/active/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<PageResponse<BookingResponse>>> searchMyActiveBookings(
             @Valid @RequestBody PageRequest<BookingField> request,
             HttpServletRequest httpRequest) {
@@ -71,7 +93,7 @@ public class BookingController extends BaseController {
         return ok(SuccessMessage.BOOKINGS_SEARCHED, response);
     }
 
-    @PostMapping("/me/history/search")
+    @RequestMapping(path = "/me/history/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<PageResponse<BookingResponse>>> searchMyBookingHistory(
             @Valid @RequestBody PageRequest<BookingField> request,
             HttpServletRequest httpRequest) {
@@ -79,7 +101,7 @@ public class BookingController extends BaseController {
         return ok(SuccessMessage.BOOKINGS_SEARCHED, response);
     }
 
-    @PostMapping("/cinemas/me/search")
+    @RequestMapping(path = "/cinemas/me/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<PageResponse<BookingResponse>>> searchBookingsByOperatorCinema(
             @Valid @RequestBody PageRequest<BookingField> request,
             HttpServletRequest httpRequest) {
@@ -87,7 +109,7 @@ public class BookingController extends BaseController {
         return ok(SuccessMessage.BOOKINGS_SEARCHED, response);
     }
 
-    @PostMapping("/cinemas/me/purchased/search")
+    @RequestMapping(path = "/cinemas/me/purchased/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<PageResponse<BookingResponse>>> searchPurchasedBookingsByOperatorCinema(
             @Valid @RequestBody PageRequest<BookingField> request,
             HttpServletRequest httpRequest) {
@@ -96,7 +118,7 @@ public class BookingController extends BaseController {
         return ok(SuccessMessage.BOOKINGS_SEARCHED, response);
     }
 
-    @PostMapping("/cinemas/me/unpaid/search")
+    @RequestMapping(path = "/cinemas/me/unpaid/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<PageResponse<BookingResponse>>> searchUnpaidBookingsByOperatorCinema(
             @Valid @RequestBody PageRequest<BookingField> request,
             HttpServletRequest httpRequest) {
@@ -105,7 +127,7 @@ public class BookingController extends BaseController {
         return ok(SuccessMessage.BOOKINGS_SEARCHED, response);
     }
 
-    @PostMapping("/revenues/cinemas/search")
+    @RequestMapping(path = "/revenues/cinemas/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<BookingRevenueReportResponse>> getAllCinemaRevenueReport(
             HttpServletRequest httpRequest,
             @Valid @RequestBody BookingRevenueReportRequest request) {
@@ -114,7 +136,7 @@ public class BookingController extends BaseController {
         return ok(SuccessMessage.CINEMA_REVENUE_REPORT_FETCHED, response);
     }
 
-    @PostMapping("/revenues/cinemas/me/search")
+    @RequestMapping(path = "/revenues/cinemas/me/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<BookingRevenueReportResponse>> getMyCinemaRevenueReport(
             HttpServletRequest httpRequest,
             @Valid @RequestBody BookingRevenueReportRequest request) {
@@ -132,7 +154,7 @@ public class BookingController extends BaseController {
         return ExcelExportUtils.buildDownloadResponse(file, "booking_revenue_report.xlsx");
     }
 
-    @PostMapping("/reports/showtimes/search")
+    @RequestMapping(path = "/reports/showtimes/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<ShowtimePerformanceReportResponse>> getAllShowtimePerformanceReport(
             HttpServletRequest httpRequest,
             @Valid @RequestBody ShowtimePerformanceReportRequest request) {
@@ -141,7 +163,7 @@ public class BookingController extends BaseController {
         return ok(SuccessMessage.SHOWTIME_PERFORMANCE_REPORT_FETCHED, response);
     }
 
-    @PostMapping("/reports/showtimes/me/search")
+    @RequestMapping(path = "/reports/showtimes/me/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<ShowtimePerformanceReportResponse>> getMyShowtimePerformanceReport(
             HttpServletRequest httpRequest,
             @Valid @RequestBody ShowtimePerformanceReportRequest request) {

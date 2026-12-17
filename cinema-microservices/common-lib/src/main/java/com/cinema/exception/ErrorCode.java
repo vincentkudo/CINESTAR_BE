@@ -7,6 +7,7 @@ import org.springframework.http.HttpStatus;
 @Getter
 @AllArgsConstructor
 public enum ErrorCode {
+        FILM_SEARCH_CURSOR_EXPIRED("FILM_SEARCH_CURSOR_EXPIRED", "Phiên tìm kiếm đã hết hạn. Vui lòng tải lại danh sách phim.", HttpStatus.BAD_REQUEST),
         VALIDATION_ERROR("9001", "Validation error", HttpStatus.BAD_REQUEST),
         NOT_FOUND("9002", "Resource not found", HttpStatus.NOT_FOUND),
         UNAUTHORIZED("9003", "Unauthorized", HttpStatus.UNAUTHORIZED),
@@ -27,6 +28,8 @@ public enum ErrorCode {
         PROMOTION_MAX_USAGE_COUNT_INVALID("4414", "Số lượt sử dụng tối đa phải lớn hơn 0", HttpStatus.BAD_REQUEST),
         PROMOTION_CINEMA_REQUIRED("4415", "Khuyến mãi của manager phải chọn ít nhất một rạp", HttpStatus.BAD_REQUEST),
         PROMOTION_CODE_EXISTED("4416", "Mã khuyến mãi đã tồn tại", HttpStatus.CONFLICT),
+        PROMOTION_LAST_CINEMA_REQUIRED("4439", "Không thể gỡ rạp cuối cùng. Hãy ngừng hoạt động mã nếu muốn dừng ưu đãi.",
+                        HttpStatus.CONFLICT),
         PAYMENT_SESSION_STATUS_INVALID("4417", "Phiên thanh toán không ở trạng thái hợp lệ để thực hiện thao tác này",
                         HttpStatus.BAD_REQUEST),
         REFUND_STATUS_INVALID("4418", "Giao dịch không ở trạng thái hợp lệ để hoàn tiền", HttpStatus.BAD_REQUEST),
@@ -51,6 +54,7 @@ public enum ErrorCode {
         REVIEW_MEDIA_LIMIT_EXCEEDED("4436", "Mỗi đánh giá chỉ được tối đa 5 media", HttpStatus.BAD_REQUEST),
         COMMENT_CONTENT_REQUIRED("4437", "Nội dung bình luận không được để trống", HttpStatus.BAD_REQUEST),
         COMMENT_MEDIA_LIMIT_EXCEEDED("4438", "Mỗi bình luận chỉ được tối đa 5 media", HttpStatus.BAD_REQUEST),
+        FILM_IMPORT_AMBIGUOUS_ACTOR("4440", "Có diễn viên trùng tên. Vui lòng chọn dàn diễn viên trong danh mục trước khi duyệt.", HttpStatus.CONFLICT),
         INVALID_FORMAT("9007", "Invalid format", HttpStatus.BAD_REQUEST),
         INTERNAL_ERROR("9500", "Internal server error", HttpStatus.INTERNAL_SERVER_ERROR),
         DATABASE_ERROR("9501", "Database error", HttpStatus.INTERNAL_SERVER_ERROR),
@@ -149,6 +153,7 @@ public enum ErrorCode {
         VIDEO_UPLOAD_SESSION_INVALID_STATE("9208", "Phiên tải video không ở trạng thái hợp lệ", HttpStatus.BAD_REQUEST),
         VIDEO_UPLOAD_CHUNK_OUT_OF_RANGE("9209", "Chunk video vượt ngoài phạm vi cho phép", HttpStatus.BAD_REQUEST),
         VIDEO_UPLOAD_INCOMPLETE("9210", "Video chưa được tải đủ các chunk", HttpStatus.BAD_REQUEST),
+        VIDEO_UPLOAD_CAPACITY("9213", "Đã đạt giới hạn tải video. Vui lòng thử lại sau.", HttpStatus.TOO_MANY_REQUESTS),
         UPLOAD_FAILED("9211", "Tải tệp thất bại. Vui lòng thử lại sau.", HttpStatus.INTERNAL_SERVER_ERROR),
         INSUFFICIENT_AVAILABLE_SEATS("9212", "Không đủ ghế trống để gợi ý", HttpStatus.BAD_REQUEST);
 

@@ -60,6 +60,9 @@ public class PaymentTransaction {
     @Column(name = "order_invoice_number", nullable = false, unique = true, length = 120)
     private String orderInvoiceNumber;
 
+    @Column(name = "checkout_request_fingerprint", length = 160)
+    private String checkoutRequestFingerprint;
+
     @Column(name = "provider_ref", length = 120)
     private String providerRef;
 
@@ -69,7 +72,7 @@ public class PaymentTransaction {
     @Column(name = "completed_by_role", length = 20)
     private String completedByRole;
 
-    @Column(name = "checkout_url", nullable = false, length = 255)
+    @Column(name = "checkout_url", nullable = false, length = 2048)
     private String payUrl;
 
     @Column(name = "checkout_payload_json", columnDefinition = "text")

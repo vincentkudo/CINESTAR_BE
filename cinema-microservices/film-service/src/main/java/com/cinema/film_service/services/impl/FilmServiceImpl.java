@@ -30,12 +30,15 @@ import com.cinema.film_service.repository.ActorRepository;
 import com.cinema.film_service.repository.FilmTypeRepository;
 import com.cinema.film_service.repository.FilmRepository;
 import com.cinema.film_service.repository.FilmRepositoryImpl;
+import com.cinema.film_service.search.ElasticsearchFilmSearch;
 import com.cinema.film_service.services.FilmService;
 import com.cinema.http.HeaderNames;
 import com.cinema.http.RequestAuthUtils;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.data.domain.Page;
@@ -68,6 +71,12 @@ public class FilmServiceImpl implements FilmService {
     private final ActorRepository actorRepository;
     private final ShowtimeGrpcClient showtimeGrpcClient;
     private final CinemaGrpcClient cinemaGrpcClient;
+    private ElasticsearchFilmSearch elasticsearch;
+
+    @Autowired(required = false)
+    void setElasticsearch(ElasticsearchFilmSearch elasticsearch) {
+        this.elasticsearch = elasticsearch;
+    }
 
     @Override
     public ActionMessageResponse createFilm(CreateFilmRequest request, HttpServletRequest httpRequest) {
@@ -142,18 +151,21 @@ public class FilmServiceImpl implements FilmService {
     }
 
     @Override
-    @Transactional(readOnly = true)
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public CursorPageResponse<FilmResponse> searchFilms(FilmCursorPageRequest request) {
         Set<UUID> showtimeScopedFilmIds = resolveActiveFilmIdsByShowtimeDate(request == null ? null : request.getShowtimeDate());
         if (request != null && request.getShowtimeDate() != null && showtimeScopedFilmIds.isEmpty()) {
             return emptyCursorPageResponse();
         }
-        return searchFilmsInternal(request, showtimeScopedFilmIds, false);
+        return searchFilmsInternal(request, showtimeScopedFilmIds, false, "catalog");
     }
 
     @Override
-    @Transactional(readOnly = true)
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public CursorPageResponse<FilmResponse> searchCustomerFilms(FilmCursorPageRequest request, HttpServletRequest httpRequest) {
+        if (!org.springframework.util.StringUtils.hasText(httpRequest.getHeader(HeaderNames.X_USER_ROLE))) {
+            return searchGuestCatalog(request);
+        }
         String role = normalizeRole(RequestAuthUtils.requireRoleHeader(httpRequest));
         Set<UUID> scopedFilmIds = resolveScopedActiveFilmIds(request, httpRequest, role);
         if (scopedFilmIds.isEmpty()) {
@@ -168,7 +180,21 @@ public class FilmServiceImpl implements FilmService {
             }
         }
 
-        return searchFilmsInternal(request, scopedFilmIds, true);
+        return searchFilmsInternal(request, scopedFilmIds, true, role + ":" + httpRequest.getHeader(HeaderNames.X_USER_ID)
+                + ":" + request.getCinemaId() + ":" + request.getShowtimeDate());
+    }
+
+    private CursorPageResponse<FilmResponse> searchGuestCatalog(FilmCursorPageRequest request) {
+        Set<UUID> scopedFilmIds = resolveActiveFilmIdsByShowtimeDate(request.getShowtimeDate());
+        if (request.getCinemaId() != null) {
+            Set<UUID> cinemaFilmIds = showtimeGrpcClient.getActiveFilmIdsByCinema(request.getCinemaId());
+            scopedFilmIds = request.getShowtimeDate() == null ? cinemaFilmIds
+                    : intersectFilmIds(scopedFilmIds, cinemaFilmIds);
+        }
+        if (scopedFilmIds != null && scopedFilmIds.isEmpty()) {
+            return emptyCursorPageResponse();
+        }
+        return searchFilmsInternal(request, scopedFilmIds, false, "guest-catalog");
     }
 
     @Override
@@ -216,7 +242,8 @@ public class FilmServiceImpl implements FilmService {
     private CursorPageResponse<FilmResponse> searchFilmsInternal(
             FilmCursorPageRequest request,
             Set<UUID> scopedFilmIds,
-            boolean applyCustomerStatusScope) {
+            boolean applyCustomerStatusScope,
+            String viewer) {
         log.info(
                 "Getting films (cursor={}, size={}, keyword={}, sortBy={}, filterBy={}, dateRange={}, showtimeDate={}, cinemaId={}, customerScope={})",
                 request.getCursor(),
@@ -229,7 +256,6 @@ public class FilmServiceImpl implements FilmService {
                 request.getCinemaId(),
                 applyCustomerStatusScope);
 
-        String[] cursorParts = request.getParsedCompositeCursor();
         String keyword = request.getNormalizedKeyword();
         int size = request.getSizeOrDefault();
 
@@ -240,6 +266,10 @@ public class FilmServiceImpl implements FilmService {
         appendReleaseDateRangeFilter(filterFields, request.getDateRange());
         appendGenreFilter(filterFields, request == null ? null : request.getGenre());
 
+        if ("guest-catalog".equals(viewer)) {
+            filterFields.add(publicFilmStatuses());
+        }
+
         if (scopedFilmIds != null) {
             if (applyCustomerStatusScope) {
                 filterFields = scopeCustomerFilters(filterFields, scopedFilmIds);
@@ -248,6 +278,20 @@ public class FilmServiceImpl implements FilmService {
             }
         }
 
+        var scopedFilters = filterFields;
+        java.util.function.Supplier<CursorPageResponse<FilmResponse>> postgres = () -> filmRepositoryImpl.readPage(
+                () -> searchPostgres(request.getParsedCompositeCursor(), keyword, size, sortFields, scopedFilters));
+        if (elasticsearch == null && ElasticsearchFilmSearch.isIndexCursor(request.getCursor())) {
+            throw new BusinessException(ErrorCode.FILM_SEARCH_CURSOR_EXPIRED);
+        }
+        CursorPageResponse<FilmResponse> page = elasticsearch == null ? postgres.get()
+                : elasticsearch.search(request, sortFields, scopedFilters, viewer, postgres);
+        page.setData(enrichRatings(page.getData()));
+        return page;
+    }
+
+    private CursorPageResponse<FilmResponse> searchPostgres(String[] cursorParts, String keyword, int size,
+            List<SortField<FilmField>> sortFields, List<FilterField<FilmField>> filterFields) {
         List<Film> films = filmRepositoryImpl.searchWithCursorAndSortAndFilter(
                 cursorParts, keyword, size, sortFields, filterFields);
 
@@ -270,7 +314,7 @@ public class FilmServiceImpl implements FilmService {
         }
 
         return CursorPageResponse.<FilmResponse>builder()
-                .data(enrichResponses(films))
+                .data(films.stream().map(filmMapper::toResponse).toList())
                 .nextCursor(nextCursor)
                 .prevCursor(prevCursor)
                 .hasNext(hasNext)
@@ -344,13 +388,7 @@ public class FilmServiceImpl implements FilmService {
                 .filter(filter -> filter != null && filter.getField() != FilmField.STATUS)
                 .collect(Collectors.toCollection(ArrayList::new));
 
-        scopedFilters.add(FilterField.<FilmField>builder()
-                .field(FilmField.STATUS)
-                .operator("IN")
-                .value(List.of(
-                        FilmEnum.FilmStatus.NOW_SHOWING.name(),
-                        FilmEnum.FilmStatus.COMING_SOON.name()))
-                .build());
+        scopedFilters.add(publicFilmStatuses());
 
         scopedFilters.add(FilterField.<FilmField>builder()
                 .field(FilmField.ID)
@@ -358,6 +396,12 @@ public class FilmServiceImpl implements FilmService {
                 .value(activeFilmIds.stream().map(UUID::toString).toList())
                 .build());
         return scopedFilters;
+    }
+
+    private FilterField<FilmField> publicFilmStatuses() {
+        return FilterField.<FilmField>builder().field(FilmField.STATUS).operator("IN")
+                .value(List.of(FilmEnum.FilmStatus.NOW_SHOWING.name(), FilmEnum.FilmStatus.COMING_SOON.name()))
+                .build();
     }
 
     private List<FilterField<FilmField>> scopeFilmFilters(
@@ -472,12 +516,17 @@ public class FilmServiceImpl implements FilmService {
     }
 
     private List<FilmResponse> enrichResponses(List<Film> films) {
-        if (films == null || films.isEmpty()) {
+        return films == null ? List.of() : enrichRatings(films.stream().map(filmMapper::toResponse).toList());
+    }
+
+    private List<FilmResponse> enrichRatings(List<FilmResponse> films) {
+        if (films.isEmpty()) {
             return List.of();
         }
 
         List<UUID> filmIds = films.stream()
-                .map(Film::getId)
+                .filter(java.util.Objects::nonNull)
+                .map(FilmResponse::getId)
                 .filter(java.util.Objects::nonNull)
                 .toList();
         Map<UUID, ReviewGrpcClient.RatingSummary> summaries = reviewGrpcClient.getFilmRatingSummaries(filmIds);
@@ -486,7 +535,7 @@ public class FilmServiceImpl implements FilmService {
         }
 
         return films.stream()
-                .map(film -> enrichRating(filmMapper.toResponse(film), summaries))
+                .map(film -> enrichRating(film, summaries))
                 .collect(Collectors.toList());
     }
 

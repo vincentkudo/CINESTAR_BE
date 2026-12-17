@@ -135,7 +135,7 @@ class BookingServiceImplTest {
                                 new CinemaGrpcClient.CinemaSummary(cinema1, "Cinema 1"),
                                 new CinemaGrpcClient.CinemaSummary(cinema2, "Cinema 2")));
 
-                Booking booking1 = buildBooking(cinema1, film1, BookingStatus.PENDING, BigDecimal.valueOf(70000),
+                Booking booking1 = buildBooking(cinema1, film1, BookingStatus.RESERVED, BigDecimal.valueOf(70000),
                                 BigDecimal.ZERO);
                 Booking booking2 = buildBooking(cinema1, film2, BookingStatus.CONFIRMED, BigDecimal.valueOf(80000),
                                 BigDecimal.valueOf(20000));
@@ -178,7 +178,7 @@ class BookingServiceImplTest {
                 assertEquals(List.of(cinema1), List.copyOf(cinemaIdsCaptor.getValue()));
                 assertEquals(List.of(film1), List.copyOf(filmIdsCaptor.getValue()));
                 assertEquals(
-                                EnumSet.of(BookingStatus.PENDING, BookingStatus.RESERVED, BookingStatus.CONFIRMED,
+                                EnumSet.of(BookingStatus.RESERVED, BookingStatus.CONFIRMED,
                                                 BookingStatus.EXPIRED),
                                 EnumSet.copyOf(statusesCaptor.getValue()));
                 assertEquals(1L, response.total().totalBookings());
@@ -237,11 +237,11 @@ class BookingServiceImplTest {
                                 cinema1, film2, BookingStatus.CONFIRMED, BigDecimal.valueOf(80000), BigDecimal.valueOf(5000));
                 Booking reservedBooking = buildBooking(
                                 cinema1, film3, BookingStatus.RESERVED, BigDecimal.valueOf(50000), BigDecimal.ZERO);
-                Booking pendingBooking = buildBooking(
-                                cinema1, film4, BookingStatus.PENDING, BigDecimal.valueOf(40000), BigDecimal.ZERO);
+                Booking anotherReservedBooking = buildBooking(
+                                cinema1, film4, BookingStatus.RESERVED, BigDecimal.valueOf(40000), BigDecimal.ZERO);
 
                 when(bookingRepositoryImpl.findAllForBookingRevenueReport(anyCollection(), any(), any(), anyCollection()))
-                                .thenReturn(List.of(expiredBooking, confirmedBooking, reservedBooking, pendingBooking));
+                                .thenReturn(List.of(expiredBooking, confirmedBooking, reservedBooking, anotherReservedBooking));
 
                 BookingRevenueReportRequest request = BookingRevenueReportRequest.builder()
                                 .pageRequest(PageRequest.<BookingRevenueField>builder()
@@ -683,20 +683,20 @@ class BookingServiceImplTest {
                 try (org.apache.poi.xssf.usermodel.XSSFWorkbook workbook =
                              new org.apache.poi.xssf.usermodel.XSSFWorkbook(new ByteArrayInputStream(file))) {
                         org.apache.poi.ss.usermodel.Sheet sheet = workbook.getSheetAt(0);
-                        assertEquals("BÃO CÃO HIá»†U SUáº¤T SUáº¤T CHIáº¾U", sheet.getRow(0).getCell(0).getStringCellValue());
-                        assertEquals("MÃ£ suáº¥t chiáº¿u", sheet.getRow(1).getCell(0).getStringCellValue());
-                        assertEquals("MÃ£ ráº¡p", sheet.getRow(1).getCell(1).getStringCellValue());
-                        assertEquals("TÃªn ráº¡p", sheet.getRow(1).getCell(2).getStringCellValue());
-                        assertEquals("MÃ£ phim", sheet.getRow(1).getCell(3).getStringCellValue());
-                        assertEquals("TÃªn phim", sheet.getRow(1).getCell(4).getStringCellValue());
-                        assertEquals("MÃ£ phÃ²ng", sheet.getRow(1).getCell(5).getStringCellValue());
-                        assertEquals("TÃªn phÃ²ng", sheet.getRow(1).getCell(6).getStringCellValue());
-                        assertEquals("Báº¯t Ä‘áº§u", sheet.getRow(1).getCell(7).getStringCellValue());
-                        assertEquals("Káº¿t thÃºc", sheet.getRow(1).getCell(8).getStringCellValue());
-                        assertEquals("Tá»•ng booking", sheet.getRow(1).getCell(9).getStringCellValue());
-                        assertEquals("Tá»•ng gháº¿ Ä‘Ã£ bÃ¡n", sheet.getRow(1).getCell(10).getStringCellValue());
-                        assertEquals("Tá»•ng sá»©c chá»©a", sheet.getRow(1).getCell(11).getStringCellValue());
-                        assertEquals("Tá»· lá»‡ láº¥p Ä‘áº§y", sheet.getRow(1).getCell(12).getStringCellValue());
+                        assertEquals("BÁO CÁO HIỆU SUẤT SUẤT CHIẾU", sheet.getRow(0).getCell(0).getStringCellValue());
+                        assertEquals("Mã suất chiếu", sheet.getRow(1).getCell(0).getStringCellValue());
+                        assertEquals("Mã rạp", sheet.getRow(1).getCell(1).getStringCellValue());
+                        assertEquals("Tên rạp", sheet.getRow(1).getCell(2).getStringCellValue());
+                        assertEquals("Mã phim", sheet.getRow(1).getCell(3).getStringCellValue());
+                        assertEquals("Tên phim", sheet.getRow(1).getCell(4).getStringCellValue());
+                        assertEquals("Mã phòng", sheet.getRow(1).getCell(5).getStringCellValue());
+                        assertEquals("Tên phòng", sheet.getRow(1).getCell(6).getStringCellValue());
+                        assertEquals("Bắt đầu", sheet.getRow(1).getCell(7).getStringCellValue());
+                        assertEquals("Kết thúc", sheet.getRow(1).getCell(8).getStringCellValue());
+                        assertEquals("Tổng booking", sheet.getRow(1).getCell(9).getStringCellValue());
+                        assertEquals("Tổng ghế đã bán", sheet.getRow(1).getCell(10).getStringCellValue());
+                        assertEquals("Tổng sức chứa", sheet.getRow(1).getCell(11).getStringCellValue());
+                        assertEquals("Tỷ lệ lấp đầy", sheet.getRow(1).getCell(12).getStringCellValue());
                         assertEquals(3, sheet.getLastRowNum());
                         assertEquals(showtime2.toString(), sheet.getRow(2).getCell(0).getStringCellValue());
                         assertEquals(showtime1.toString(), sheet.getRow(3).getCell(0).getStringCellValue());
@@ -774,7 +774,7 @@ class BookingServiceImplTest {
                 try (org.apache.poi.xssf.usermodel.XSSFWorkbook workbook =
                              new org.apache.poi.xssf.usermodel.XSSFWorkbook(new ByteArrayInputStream(file))) {
                         org.apache.poi.ss.usermodel.Sheet sheet = workbook.getSheetAt(0);
-                        assertEquals("BÃO CÃO HIá»†U SUáº¤T SUáº¤T CHIáº¾U", sheet.getRow(0).getCell(0).getStringCellValue());
+                        assertEquals("BÁO CÁO HIỆU SUẤT SUẤT CHIẾU", sheet.getRow(0).getCell(0).getStringCellValue());
                         assertEquals(2, sheet.getLastRowNum());
                         assertEquals(showtime2.toString(), sheet.getRow(2).getCell(0).getStringCellValue());
                 }
@@ -808,7 +808,7 @@ class BookingServiceImplTest {
                                 LocalDateTime.of(2026, 5, 29, 20, 0),
                                 1);
                 Booking booking3 = buildShowtimeBooking(
-                                showtime2, cinema1, film2, BookingStatus.PENDING,
+                                showtime2, cinema1, film2, BookingStatus.RESERVED,
                                 LocalDateTime.of(2026, 5, 29, 21, 0),
                                 LocalDateTime.of(2026, 5, 29, 23, 0),
                                 2);
@@ -997,7 +997,7 @@ class BookingServiceImplTest {
                 assertEquals(4, countFilters.size());
                 assertEquals(BookingField.FILM_TITLE, countFilters.get(0).getField());
                 assertEquals(BookingField.BOOKING_STATUS, countFilters.get(1).getField());
-                assertEquals(List.of(BookingStatus.PENDING, BookingStatus.RESERVED), countFilters.get(1).getValue());
+                assertEquals(List.of(BookingStatus.RESERVED), countFilters.get(1).getValue());
                 assertEquals(BookingField.PAYMENT_STATUS, countFilters.get(2).getField());
                 assertEquals(PaymentStatus.UNPAID, countFilters.get(2).getValue());
                 assertEquals(BookingField.RESERVED_UNTIL, countFilters.get(3).getField());
@@ -1204,7 +1204,7 @@ class BookingServiceImplTest {
                 assertEquals(BookingField.FILM_TITLE, countFilters.get(0).getField());
                 assertEquals(BookingField.BOOKING_STATUS, countFilters.get(1).getField());
                 assertEquals("IN", countFilters.get(1).getOperator());
-                assertEquals(List.of(BookingStatus.PENDING, BookingStatus.RESERVED, BookingStatus.EXPIRED),
+                assertEquals(List.of(BookingStatus.RESERVED, BookingStatus.EXPIRED),
                                 countFilters.get(1).getValue());
                 assertEquals(BookingField.PAYMENT_STATUS, countFilters.get(2).getField());
                 assertEquals(PaymentStatus.UNPAID, countFilters.get(2).getValue());
@@ -1636,8 +1636,9 @@ class BookingServiceImplTest {
                 when(seatGrpcClient.getSeatSnapshotsByCodes(hallId, List.of("A1")))
                                 .thenReturn(Map.of("A1", new SeatGrpcClient.SeatSnapshot(seatId,
                                                 com.cinema.Enum.HallEnum.SeatType.STANDARD)));
-                when(bookingSeatItemRepository.existsLockedSeatCodes(showtimeId, List.of("A1"), EnumSet.of(
-                                BookingStatus.PENDING, BookingStatus.RESERVED, BookingStatus.CONFIRMED), LocalDateTime.now()))
+            when(bookingSeatItemRepository.existsLockedSeatCodes(
+                    eq(showtimeId), eq(List.of("A1")), eq(BookingStatus.SOLD_SEAT_STATUSES),
+                    eq(BookingStatus.HELD_SEAT_STATUSES), any(LocalDateTime.class)))
                                 .thenReturn(false);
                 when(bookingMapper.toEntity(request)).thenReturn(mappedBooking);
                 when(bookingSeatItemMapper.toEntity(any(CreateBookingRequest.SeatItem.class)))
@@ -1693,8 +1694,9 @@ class BookingServiceImplTest {
                 when(seatGrpcClient.getSeatSnapshotsByCodes(hallId, List.of("A1")))
                                 .thenReturn(Map.of("A1", new SeatGrpcClient.SeatSnapshot(seatId,
                                                 com.cinema.Enum.HallEnum.SeatType.STANDARD)));
-                when(bookingSeatItemRepository.existsLockedSeatCodes(showtimeId, List.of("A1"), EnumSet.of(
-                                BookingStatus.PENDING, BookingStatus.RESERVED, BookingStatus.CONFIRMED), LocalDateTime.now()))
+            when(bookingSeatItemRepository.existsLockedSeatCodes(
+                    eq(showtimeId), eq(List.of("A1")), eq(BookingStatus.SOLD_SEAT_STATUSES),
+                    eq(BookingStatus.HELD_SEAT_STATUSES), any(LocalDateTime.class)))
                                 .thenReturn(true);
 
                 BusinessException ex = assertThrows(BusinessException.class,
@@ -1741,8 +1743,9 @@ class BookingServiceImplTest {
                 when(seatGrpcClient.getSeatSnapshotsByCodes(hallId, List.of("A1")))
                                 .thenReturn(Map.of("A1", new SeatGrpcClient.SeatSnapshot(seatId,
                                                 com.cinema.Enum.HallEnum.SeatType.STANDARD)));
-                when(bookingSeatItemRepository.existsLockedSeatCodes(showtimeId, List.of("A1"), EnumSet.of(
-                                BookingStatus.PENDING, BookingStatus.RESERVED, BookingStatus.CONFIRMED), LocalDateTime.now()))
+            when(bookingSeatItemRepository.existsLockedSeatCodes(
+                    eq(showtimeId), eq(List.of("A1")), eq(BookingStatus.SOLD_SEAT_STATUSES),
+                    eq(BookingStatus.HELD_SEAT_STATUSES), any(LocalDateTime.class)))
                                 .thenReturn(false);
                 when(bookingMapper.toEntity(any(CreateBookingRequest.class))).thenReturn(new Booking());
                 when(bookingSeatItemMapper.toEntity(any(CreateBookingRequest.SeatItem.class)))
@@ -1799,8 +1802,9 @@ class BookingServiceImplTest {
                 when(seatGrpcClient.getSeatSnapshotsByCodes(hallId, List.of("A1")))
                                 .thenReturn(Map.of("A1", new SeatGrpcClient.SeatSnapshot(seatId,
                                                 com.cinema.Enum.HallEnum.SeatType.STANDARD)));
-                when(bookingSeatItemRepository.existsLockedSeatCodes(showtimeId, List.of("A1"), EnumSet.of(
-                                BookingStatus.PENDING, BookingStatus.RESERVED, BookingStatus.CONFIRMED), LocalDateTime.now()))
+            when(bookingSeatItemRepository.existsLockedSeatCodes(
+                    eq(showtimeId), eq(List.of("A1")), eq(BookingStatus.SOLD_SEAT_STATUSES),
+                    eq(BookingStatus.HELD_SEAT_STATUSES), any(LocalDateTime.class)))
                                 .thenReturn(false);
                 when(bookingMapper.toEntity(any(CreateBookingRequest.class))).thenReturn(new Booking());
                 when(bookingSeatItemMapper.toEntity(any(CreateBookingRequest.SeatItem.class)))
@@ -1858,8 +1862,9 @@ class BookingServiceImplTest {
                 when(seatGrpcClient.getSeatSnapshotsByCodes(hallId, List.of("A1")))
                                 .thenReturn(Map.of("A1", new SeatGrpcClient.SeatSnapshot(seatId,
                                                 com.cinema.Enum.HallEnum.SeatType.STANDARD)));
-                when(bookingSeatItemRepository.existsLockedSeatCodes(showtimeId, List.of("A1"), EnumSet.of(
-                                BookingStatus.PENDING, BookingStatus.RESERVED, BookingStatus.CONFIRMED), LocalDateTime.now()))
+            when(bookingSeatItemRepository.existsLockedSeatCodes(
+                    eq(showtimeId), eq(List.of("A1")), eq(BookingStatus.SOLD_SEAT_STATUSES),
+                    eq(BookingStatus.HELD_SEAT_STATUSES), any(LocalDateTime.class)))
                                 .thenReturn(false);
                 when(bookingMapper.toEntity(any(CreateBookingRequest.class))).thenReturn(new Booking());
                 when(bookingSeatItemMapper.toEntity(any(CreateBookingRequest.SeatItem.class)))

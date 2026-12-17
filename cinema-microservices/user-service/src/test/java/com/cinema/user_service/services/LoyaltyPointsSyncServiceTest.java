@@ -61,12 +61,14 @@ class LoyaltyPointsSyncServiceTest {
         user.setIsDeleted(false);
         user.setLoyaltyPoints(1000L);
 
-        when(userLoyaltyLedgerRepository.existsByPaymentTransactionId(transactionId)).thenReturn(false);
-        when(userRepository.findByIdAndIsDeletedFalse(userId)).thenReturn(Optional.of(user));
+        when(userLoyaltyLedgerRepository.existsByPaymentTransactionId(transactionId))
+                .thenReturn(false, false, true);
+        when(userRepository.findLockedByIdAndIsDeletedFalse(userId)).thenReturn(Optional.of(user));
         when(userRepository.updateLoyaltyPoints(any(UUID.class), any(Long.class), any(LocalDateTime.class)))
                 .thenReturn(1);
         when(userLoyaltyLedgerRepository.save(any(UserLoyaltyLedger.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
+        loyaltyPointsSyncService.apply(event);
         loyaltyPointsSyncService.apply(event);
 
         ArgumentCaptor<Long> loyaltyPointsCaptor = ArgumentCaptor.forClass(Long.class);
@@ -134,7 +136,7 @@ class LoyaltyPointsSyncServiceTest {
         user.setLoyaltyPoints(1000L);
 
         when(userLoyaltyLedgerRepository.existsByPaymentTransactionId(transactionId)).thenReturn(false);
-        when(userRepository.findByIdAndIsDeletedFalse(userId)).thenReturn(Optional.of(user));
+        when(userRepository.findLockedByIdAndIsDeletedFalse(userId)).thenReturn(Optional.of(user));
 
         BusinessException exception = assertThrows(BusinessException.class,
                 () -> loyaltyPointsSyncService.apply(event));

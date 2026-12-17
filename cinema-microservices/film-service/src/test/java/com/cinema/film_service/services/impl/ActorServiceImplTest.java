@@ -4,11 +4,14 @@ import com.cinema.dto.request.PageRequest;
 import com.cinema.dto.response.PageResponse;
 import com.cinema.film_service.dto.request.ActorField;
 import com.cinema.film_service.entity.Actor;
+import com.cinema.film_service.mapper.ActorMapper;
 import com.cinema.film_service.repository.ActorRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
+import org.mapstruct.factory.Mappers;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.LocalDateTime;
@@ -23,6 +26,9 @@ class ActorServiceImplTest {
 
     @Mock
     private ActorRepository actorRepository;
+
+    @Spy
+    private ActorMapper actorMapper = Mappers.getMapper(ActorMapper.class);
 
     @InjectMocks
     private ActorServiceImpl actorService;

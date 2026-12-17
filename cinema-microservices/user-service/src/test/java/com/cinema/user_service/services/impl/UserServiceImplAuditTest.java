@@ -563,6 +563,49 @@ class UserServiceImplAuditTest {
     }
 
     @Test
+    void adminCanSetAndClearFiveDigitsWithoutIncludingThemInAuditMail() {
+        UUID actorId = UUID.randomUUID();
+        UUID staffId = UUID.randomUUID();
+        User actor = buildUser(actorId, "admin@example.test", "Admin", UserEnum.UserRole.ADMIN);
+        User staff = buildUser(staffId, "staff@example.test", "Staff", UserEnum.UserRole.STAFF);
+        when(userRepository.findByIdAndIsDeletedFalse(actorId)).thenReturn(Optional.of(actor));
+        when(userRepository.findByIdAndRoleAndIsDeletedFalse(staffId, UserEnum.UserRole.STAFF))
+                .thenReturn(Optional.of(staff));
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader("X-User-ID", actorId.toString());
+        request.addHeader("X-User-Role", UserEnum.UserRole.ADMIN.name());
+        UpdateStaffRequest update = UpdateStaffRequest.builder()
+                .email(staff.getEmail()).phone(staff.getPhone()).cccdLastFive("01234").build();
+
+        service.updateStaffProfile(staffId, update, request);
+        assertThat(staff.getCccdLastFive()).isEqualTo("01234");
+        update.setCccdLastFive("");
+        service.updateStaffProfile(staffId, update, request);
+        assertThat(staff.getCccdLastFive()).isNull();
+        verify(internalEmailDispatchService, never()).sendAsync(
+                org.mockito.ArgumentMatchers.argThat(mail -> mail.getContent().contains("01234")));
+    }
+
+    @Test
+    void cccdUpdateRejectsFullNumberAndAnyNonAdminActor() {
+        UUID staffId = UUID.randomUUID();
+        MockHttpServletRequest admin = new MockHttpServletRequest();
+        admin.addHeader("X-User-ID", UUID.randomUUID().toString());
+        admin.addHeader("X-User-Role", UserEnum.UserRole.ADMIN.name());
+        MockHttpServletRequest manager = new MockHttpServletRequest();
+        manager.addHeader("X-User-ID", UUID.randomUUID().toString());
+        manager.addHeader("X-User-Role", UserEnum.UserRole.MANAGER.name());
+        UpdateStaffRequest full = UpdateStaffRequest.builder().cccdLastFive("000000001234").build();
+        UpdateStaffRequest suffix = UpdateStaffRequest.builder().cccdLastFive("01234").build();
+
+        assertThat(assertThrows(BusinessException.class,
+                () -> service.updateStaffProfile(staffId, full, admin)).getErrorCode()).isEqualTo(ErrorCode.INVALID_INPUT);
+        assertThat(assertThrows(BusinessException.class,
+                () -> service.updateStaffProfile(staffId, suffix, manager)).getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN);
+        verify(userRepository, never()).save(any());
+    }
+
+    @Test
     void getUserById_shouldEnrichIdentityAccount() {
         UUID requesterId = UUID.randomUUID();
         UUID targetId = UUID.randomUUID();

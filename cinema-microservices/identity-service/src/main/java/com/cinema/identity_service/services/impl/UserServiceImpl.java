@@ -99,6 +99,7 @@ public class UserServiceImpl implements UserService {
 
     static String OTP_PREFIX = "identity:otp:";
     static String OTP_SUBJECT_PREFIX = "identity:otp:subject:";
+    static String OTP_ATTEMPTS_PREFIX = "identity:otp:attempts:";
     static String ACCESS_TOKEN_PREFIX = "identity:token:access:";
     static String REFRESH_TOKEN_PREFIX = "identity:token:refresh:";
     static String USER_TOKENS_PREFIX = "identity:user_tokens:";
@@ -164,7 +165,6 @@ public class UserServiceImpl implements UserService {
         if (!Boolean.TRUE.equals(success)) {
             throw new BusinessException(OTP_ALREADY_SENT);
         }
-        log.warn("otp generate :{}", otp);
         redisTemplate.opsForValue().set(otpKey, otpData, 5, TimeUnit.MINUTES);
         setTokenCookie(response, VerifyToken, verifyToken, TimeUnit.MINUTES.toMillis(5));
         internalEmailDispatchService.sendAsync(new SendEmailRequest(
@@ -429,16 +429,17 @@ public class UserServiceImpl implements UserService {
         }
 
         String newOtp = OTPGenerator.generateOTP();
-        log.warn("otp resend generate :{}", newOtp);
 
         otpData.setOtpHash(otpEncoder.encode(newOtp));
         otpData.setExpiredAt(LocalDateTime.now().plusMinutes(5));
         otpData.setLastSentAt(LocalDateTime.now());
         otpData.setSendCount(otpData.getSendCount() + 1);
-        otpData.setVerifyAttempts(otpData.getVerifyAttempts());
         redisTemplate.opsForValue().set(otpKey, otpData, 5, TimeUnit.MINUTES);
         redisTemplate.opsForValue().set(OTP_SUBJECT_PREFIX + otpData.getSubject(), cookieVerifyToken, 5,
                 TimeUnit.MINUTES);
+        // Attempts carry over to the resent OTP (same as before); extend the counter so it
+        // does not expire before the new OTP and hand out a fresh set of guesses.
+        redisTemplate.expire(OTP_ATTEMPTS_PREFIX + cookieVerifyToken, 5, TimeUnit.MINUTES);
 
         internalEmailDispatchService.sendAsync(new SendEmailRequest(
                 otpData.getSubject(),
@@ -481,7 +482,6 @@ public class UserServiceImpl implements UserService {
 
         redisTemplate.opsForValue().set(otpKey, otpData, 5, TimeUnit.MINUTES);
         setTokenCookie(response, VerifyToken, verifyToken, TimeUnit.MINUTES.toMillis(5));
-        log.warn("otp forgot generate :{}", otp);
         internalEmailDispatchService.sendAsync(new SendEmailRequest(
                 forgotPasswordRequest.getEmail(),
                 "Quên mật khẩu - OTP",
@@ -542,16 +542,40 @@ public class UserServiceImpl implements UserService {
             throw new BusinessException(OTP_INVALID);
         }
 
-        if (otpData.getVerifyAttempts() >= MAX_VERIFY_ATTEMPTS) {
+        // Check input that does not depend on the OTP first, so a weak password does not
+        // use up an attempt or the OTP itself.
+        if (otpData.getPurpose() == OtpData.OtpPurpose.FORGOT_PASSWORD) {
+            if (verifyRequest.getPassword() == null) {
+                throw new BusinessException(PASSWORD_REQUIRED);
+            }
+            if (!STRONG_PASSWORD_PATTERN.matcher(verifyRequest.getPassword()).matches()) {
+                throw new BusinessException(PASSWORD_INVALID);
+            }
+        }
+
+        // Count the attempt BEFORE checking, with Redis INCR (atomic). Concurrent requests
+        // each get a different number, so only MAX_VERIFY_ATTEMPTS of them can try the OTP.
+        String attemptsKey = OTP_ATTEMPTS_PREFIX + cookieVerifyToken;
+        Long attempts = redisTemplate.opsForValue().increment(attemptsKey);
+        if (attempts != null && attempts == 1) {
+            redisTemplate.expire(attemptsKey, Duration.between(LocalDateTime.now(), otpData.getExpiredAt()));
+        }
+        if (attempts == null || attempts > MAX_VERIFY_ATTEMPTS) {
             throw new BusinessException(OTP_VERIFY_LIMIT);
         }
 
         if (!otpEncoder.matches(verifyRequest.getOtp(), otpData.getOtpHash())) {
-            otpData.setVerifyAttempts(otpData.getVerifyAttempts() + 1);
-            redisTemplate.opsForValue().set(otpKey, otpData,
-                    Duration.between(LocalDateTime.now(), otpData.getExpiredAt()));
             throw new BusinessException(OTP_INVALID);
         }
+
+        // Consume the OTP before doing the work. DEL is atomic: when two requests carry the
+        // correct OTP at the same time, only the one whose DEL removed the key continues.
+        if (!Boolean.TRUE.equals(redisTemplate.delete(otpKey))) {
+            throw new BusinessException(OTP_INVALID);
+        }
+        redisTemplate.delete(subjectKey);
+        redisTemplate.delete(attemptsKey);
+        clearTokenCookie(response, VerifyToken);
 
         log.info("OTP purpose = {}", otpData.getPurpose());
         switch (otpData.getPurpose()) {
@@ -590,36 +614,13 @@ public class UserServiceImpl implements UserService {
                 break;
 
             case FORGOT_PASSWORD:
-                if (verifyRequest.getPassword() == null) {
-                    otpData.setVerifyAttempts(otpData.getVerifyAttempts() + 1);
-                    redisTemplate.opsForValue().set(otpKey, otpData,
-                            Duration.between(LocalDateTime.now(), otpData.getExpiredAt()));
-                    throw new BusinessException(PASSWORD_REQUIRED);
-                }
-
-                if (!STRONG_PASSWORD_PATTERN.matcher(verifyRequest.getPassword()).matches()) {
-                    otpData.setVerifyAttempts(otpData.getVerifyAttempts() + 1);
-                    redisTemplate.opsForValue().set(otpKey, otpData,
-                            Duration.between(LocalDateTime.now(), otpData.getExpiredAt()));
-                    throw new BusinessException(PASSWORD_INVALID);
-                }
+                // Password format was already validated before the OTP was consumed.
                 User user_forgotPassword = userRepository.findByEmail(otpData.getSubject())
-                        .orElseThrow(() -> {
-                            otpData.setVerifyAttempts(otpData.getVerifyAttempts() + 1);
-                            redisTemplate.opsForValue().set(
-                                    otpKey,
-                                    otpData,
-                                    Duration.between(LocalDateTime.now(), otpData.getExpiredAt()));
-                            return new BusinessException(USER_NOT_FOUND);
-                        });
+                        .orElseThrow(() -> new BusinessException(USER_NOT_FOUND));
                 user_forgotPassword.setPassword(passwordEncoder.encode(verifyRequest.getPassword()));
                 userRepository.save(user_forgotPassword);
                 break;
         }
-
-        redisTemplate.delete(otpKey);
-        redisTemplate.delete(OTP_SUBJECT_PREFIX + otpData.getSubject());
-        clearTokenCookie(response, VerifyToken);
 
         return ActionMessageResponse.builder()
                 .message(SuccessMessage.OTP_VERIFIED.getMessage())
@@ -1221,7 +1222,6 @@ public class UserServiceImpl implements UserService {
                     .registerCustomerRequest(registerCustomerRequest)
                     .forgotPasswordRequest(forgotPasswordRequest)
                     .sendCount(asInt(source.get("sendCount"), 1))
-                    .verifyAttempts(asInt(source.get("verifyAttempts"), 0))
                     .build();
         } catch (Exception ex) {
             log.error("Failed to convert legacy OTP payload from Redis", ex);

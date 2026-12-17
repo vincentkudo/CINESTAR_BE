@@ -15,6 +15,8 @@ import com.cinema.upload_service.entity.enums.VideoUploadSessionStatus;
 import com.cinema.upload_service.repository.StoredFileRepository;
 import com.cinema.upload_service.repository.VideoUploadChunkRepository;
 import com.cinema.upload_service.repository.VideoUploadSessionRepository;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.Query;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -54,6 +56,9 @@ class UploadServiceImplTest {
     @Mock
     private VideoUploadChunkRepository videoUploadChunkRepository;
 
+    @Mock
+    private EntityManager entityManager;
+
     @TempDir
     Path tempDir;
 
@@ -76,7 +81,8 @@ class UploadServiceImplTest {
                 uploadProperties,
                 storedFileRepository,
                 videoUploadSessionRepository,
-                videoUploadChunkRepository);
+                videoUploadChunkRepository,
+                entityManager, org.springframework.transaction.support.TransactionOperations.withoutTransaction());
     }
 
     @Test
@@ -121,6 +127,8 @@ class UploadServiceImplTest {
 
     @Test
     void createVideoSession_shouldPersistSessionAndReturnChunkInfo() {
+        Query lock = org.mockito.Mockito.mock(Query.class);
+        when(entityManager.createNativeQuery("select 1 from pg_advisory_xact_lock(68312491027)")).thenReturn(lock);
         CreateVideoUploadSessionRequest request = new CreateVideoUploadSessionRequest();
         request.setOriginalFileName("movie.mp4");
         request.setContentType("video/mp4");
@@ -141,6 +149,8 @@ class UploadServiceImplTest {
 
     @Test
     void createVideoSession_shouldStoreOwnerWhenUserHeaderExists() {
+        Query lock = org.mockito.Mockito.mock(Query.class);
+        when(entityManager.createNativeQuery("select 1 from pg_advisory_xact_lock(68312491027)")).thenReturn(lock);
         CreateVideoUploadSessionRequest request = new CreateVideoUploadSessionRequest();
         request.setOriginalFileName("movie.mp4");
         request.setContentType("video/mp4");
@@ -261,6 +271,57 @@ class UploadServiceImplTest {
                 () -> uploadService.completeVideoUpload(sessionId, mockRequest("/api/uploads/videos/sessions/" + sessionId + "/complete")));
 
         assertEquals(ErrorCode.VIDEO_UPLOAD_INCOMPLETE, exception.getErrorCode());
+    }
+
+    @Test
+    void publishesPositionedVideoWithOutOfOrderChunks() throws Exception {
+        UUID sessionId = UUID.randomUUID();
+        Path sessionDir = Files.createDirectories(tempDir.resolve("tmp").resolve(sessionId.toString()));
+        Files.createFile(sessionDir.resolve("assembled.part"));
+        VideoUploadSession session = VideoUploadSession.builder()
+                .id(sessionId).originalFileName("movie.mp4").contentType("video/mp4")
+                .declaredSize(11L).chunkSize(6L).totalChunks(2).tempDir(sessionDir.toString())
+                .status(VideoUploadSessionStatus.INITIATED).expiresAt(LocalDateTime.now().plusMinutes(10))
+                .build();
+        when(videoUploadSessionRepository.findById(sessionId)).thenReturn(Optional.of(session));
+        var received = new java.util.TreeMap<Integer, VideoUploadChunk>();
+        when(videoUploadChunkRepository.existsById(any(VideoUploadChunk.VideoUploadChunkId.class)))
+                .thenAnswer(invocation -> received.containsKey(
+                        invocation.<VideoUploadChunk.VideoUploadChunkId>getArgument(0).getChunkIndex()));
+        when(videoUploadChunkRepository.findById(any(VideoUploadChunk.VideoUploadChunkId.class)))
+                .thenAnswer(invocation -> Optional.ofNullable(received.get(
+                        invocation.<VideoUploadChunk.VideoUploadChunkId>getArgument(0).getChunkIndex())));
+        when(videoUploadChunkRepository.save(any(VideoUploadChunk.class))).thenAnswer(invocation -> {
+            VideoUploadChunk chunk = invocation.getArgument(0);
+            received.put(chunk.getChunkIndex(), chunk);
+            return chunk;
+        });
+        when(videoUploadChunkRepository.countBySessionIdAndReceivedTrue(sessionId))
+                .thenAnswer(invocation -> (long) received.size());
+        when(videoUploadChunkRepository.findBySessionIdOrderByChunkIndexAsc(sessionId))
+                .thenAnswer(invocation -> List.copyOf(received.values()));
+        MockHttpServletRequest second = mockRequest("/chunk");
+        second.setContent("world".getBytes());
+        MockHttpServletRequest first = mockRequest("/chunk");
+        first.setContent("hello-".getBytes());
+        uploadService.uploadVideoChunk(sessionId, 1, second);
+        uploadService.uploadVideoChunk(sessionId, 0, first);
+        MockHttpServletRequest duplicate = mockRequest("/chunk");
+        duplicate.setContent("hello-".getBytes());
+        uploadService.uploadVideoChunk(sessionId, 0, duplicate);
+        assertEquals(64, received.get(0).getChecksum().length());
+
+        MockHttpServletRequest conflicting = mockRequest("/chunk");
+        conflicting.setContent("RETRY!".getBytes());
+        assertThrows(BusinessException.class, () -> uploadService.uploadVideoChunk(sessionId, 0, conflicting));
+        assertTrue(Files.notExists(sessionDir.resolve("0.part")));
+        assertEquals("hello-world", Files.readString(sessionDir.resolve("assembled.part")));
+
+        uploadService.completeVideoUpload(sessionId, mockRequest("/complete"));
+        try (var files = Files.walk(tempDir.resolve("public"))) {
+            assertEquals("hello-world", Files.readString(files.filter(Files::isRegularFile).findFirst().orElseThrow()));
+        }
+        assertTrue(Files.notExists(sessionDir));
     }
 
     private MockHttpServletRequest mockRequest(String requestUri) {

@@ -19,6 +19,7 @@ public class UserResponse {
     UUID id;
     String email;
     String name;
+    String maskedCccd;
     LocalDate dob;
     UserEnum.Gender gender;
     String phone;

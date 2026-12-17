@@ -33,6 +33,7 @@ public interface CinemaMapper {
 
     @Mapping(target = "staffIds", source = "staffIds")
     @Mapping(target = "managerName", ignore = true)
+    @Mapping(target = "staffs", ignore = true)
     CinemaResponse toResponse(Cinema cinema, List<UUID> staffIds);
 
     CinemaStaffResponse toResponse(CinemaStaff entity);

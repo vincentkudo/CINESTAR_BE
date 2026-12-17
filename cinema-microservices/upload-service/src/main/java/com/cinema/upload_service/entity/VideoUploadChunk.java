@@ -40,6 +40,9 @@ public class VideoUploadChunk {
     @Column(nullable = false)
     private boolean received;
 
+    @Column(length = 64)
+    private String checksum;
+
     @Column(name = "received_at", nullable = false)
     private LocalDateTime receivedAt;
 

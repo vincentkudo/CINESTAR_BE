@@ -22,4 +22,8 @@ public interface UploadService {
     VideoUploadSessionStatusData getVideoSessionStatus(UUID sessionId, HttpServletRequest request);
 
     UploadVideoCompleteData completeVideoUpload(UUID sessionId, HttpServletRequest request);
+
+    void validateVideoUploadAccess(UUID sessionId, HttpServletRequest request);
+
+    void cancelVideoSession(UUID sessionId, HttpServletRequest request);
 }

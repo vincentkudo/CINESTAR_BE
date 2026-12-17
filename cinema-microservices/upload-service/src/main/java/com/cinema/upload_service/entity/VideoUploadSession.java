@@ -31,6 +31,9 @@ public class VideoUploadSession {
     @Column(name = "owner_user_id")
     private UUID ownerUserId;
 
+    @Column(name = "stored_file_id")
+    private UUID storedFileId;
+
     @Column(name = "original_file_name", nullable = false)
     private String originalFileName;
 

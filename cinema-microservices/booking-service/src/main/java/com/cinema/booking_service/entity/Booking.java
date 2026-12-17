@@ -51,6 +51,15 @@ public class Booking {
     @Column(name = "film_title", length = 255)
     private String filmTitle;
 
+    private String ticketCinemaName;
+    private String ticketHallName;
+
+    @Column(name = "qr_token_hash", length = 64, unique = true)
+    private String qrTokenHash;
+
+    @Column(name = "qr_token_encrypted", length = 128)
+    private String qrTokenEncrypted;
+
     @Column(name = "showtime_start_date_time")
     private LocalDateTime showtimeStartDateTime;
 
@@ -92,6 +101,12 @@ public class Booking {
     @Column(name = "promotion_discount_amount", precision = 12, scale = 2)
     private BigDecimal promotionDiscountAmount;
 
+    @Column(name = "confirmed_payment_transaction_id")
+    private UUID confirmedPaymentTransactionId;
+
+    @Column(name = "ticket_confirmation_failure", length = 80)
+    private String ticketConfirmationFailure;
+
     @Column(name = "loyalty_points_used")
     private Long loyaltyPointsUsed;
 
@@ -126,9 +141,6 @@ public class Booking {
         }
         if (paymentStatus == null) {
             paymentStatus = PaymentStatus.UNPAID;
-        }
-        if (bookingStatus == null) {
-            bookingStatus = BookingStatus.PENDING;
         }
         if (ticketSubtotal == null) {
             ticketSubtotal = BigDecimal.ZERO;

@@ -4,11 +4,11 @@ Tài liệu này ghi lại đúng contract hiện tại của booking report sau
 
 ## API không đổi
 
-- `POST /api/bookings/revenues/cinemas/search`
-- `POST /api/bookings/revenues/cinemas/me/search`
+- `QUERY /api/bookings/revenues/cinemas/search`
+- `QUERY /api/bookings/revenues/cinemas/me/search`
 - `POST /api/bookings/revenues/cinemas/export`
-- `POST /api/bookings/reports/showtimes/search`
-- `POST /api/bookings/reports/showtimes/me/search`
+- `QUERY /api/bookings/reports/showtimes/search`
+- `QUERY /api/bookings/reports/showtimes/me/search`
 - `POST /api/bookings/reports/showtimes/export`
 
 ## Request không đổi

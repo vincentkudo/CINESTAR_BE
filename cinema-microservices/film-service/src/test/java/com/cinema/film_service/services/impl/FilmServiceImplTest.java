@@ -20,6 +20,7 @@ import com.cinema.film_service.repository.FilmRepositoryImpl;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.BeforeEach;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -73,6 +74,14 @@ class FilmServiceImplTest {
 
     @InjectMocks
     private FilmServiceImpl filmService;
+
+    @BeforeEach
+    void invokeSearchInPlaceOfTransactionProxy() {
+        org.mockito.Mockito.lenient().when(filmRepositoryImpl.readPage(any())).thenAnswer(invocation -> {
+            java.util.function.Supplier<?> search = invocation.getArgument(0);
+            return search.get();
+        });
+    }
 
     @Test
     void searchDirectors_shouldDeduplicateSortAndPaginate() {
@@ -137,6 +146,28 @@ class FilmServiceImplTest {
         assertThat(response.getData().get(0))
                 .satisfies(name -> assertThat(name).isNotBlank())
                 .satisfies(name -> assertThat(com.cinema.text.SearchTextUtils.containsIgnoreCase(name, "dang")).isTrue());
+    }
+
+    @Test
+    void searchCustomerFilms_shouldConstrainGuestToPublicStatusesAndHonorFilters() {
+        FilmCursorPageRequest request = new FilmCursorPageRequest();
+        var status = FilterField.<FilmField>builder().field(FilmField.STATUS).operator("EQ").value("NOW_SHOWING").build();
+        var actor = FilterField.<FilmField>builder().field(FilmField.ACTOR).operator("LIKE").value("Tom").build();
+        request.setFilterBy(List.of(status, actor));
+        when(filmRepositoryImpl.searchWithCursorAndSortAndFilter(any(), nullable(String.class), anyInt(), anyList(), anyList()))
+                .thenReturn(List.of());
+
+        assertTrue(filmService.searchCustomerFilms(request, mockRequest(null)).getData().isEmpty());
+
+        ArgumentCaptor<List<FilterField<FilmField>>> filters = ArgumentCaptor.forClass(List.class);
+        verify(filmRepositoryImpl).searchWithCursorAndSortAndFilter(any(), nullable(String.class), anyInt(), anyList(), filters.capture());
+        assertThat(filters.getValue()).contains(status, actor);
+        assertThat(filters.getValue()).anySatisfy(filter -> {
+            assertThat(filter.getField()).isEqualTo(FilmField.STATUS);
+            assertThat(filter.getOperator()).isEqualTo("IN");
+            assertThat(filter.getValue()).isEqualTo(List.of("NOW_SHOWING", "COMING_SOON"));
+        });
+        verify(showtimeGrpcClient, never()).getActiveFilmIds();
     }
 
     @Test

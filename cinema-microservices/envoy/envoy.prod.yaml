@@ -1,4 +1,4 @@
-﻿static_resources:
+static_resources:
   listeners:
     - name: listener_http
       address:
@@ -10,6 +10,9 @@
             - name: envoy.filters.network.http_connection_manager
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                http_protocol_options:
+                  use_balsa_parser: true
+                  allow_custom_methods: true
                 stat_prefix: ingress_http_redirect
                 normalize_path: true
                 use_remote_address: true
@@ -56,6 +59,9 @@
             - name: envoy.filters.network.http_connection_manager
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                http_protocol_options:
+                  use_balsa_parser: true
+                  allow_custom_methods: true
                 stat_prefix: ingress_https
                 normalize_path: true
                 use_remote_address: true
@@ -87,6 +93,13 @@
                             patterns:
                               - exact: x-user-id
                               - exact: x-user-role
+                  - name: envoy.filters.http.lua
+                    disabled: true
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
+                      source_codes:
+                        film-query-cache:
+                          filename: /etc/envoy/film-query-cache.lua
                   - name: envoy.filters.http.router
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
@@ -99,7 +112,7 @@
                         allow_origin_string_match:
                           - safe_regex:
                               regex: ".*"
-                        allow_methods: "GET,POST,PUT,DELETE,PATCH,OPTIONS"
+                        allow_methods: "GET,POST,QUERY,PUT,DELETE,PATCH,OPTIONS"
                         allow_headers: "authorization,content-type,x-requested-with,accept,origin"
                         expose_headers: "authorization,content-type,x-request-id,x-gateway"
                         allow_credentials: true
@@ -149,6 +162,11 @@
                               "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
                               disabled: true
                         - match:
+                            path_separated_prefix: /api/uploads/videos/sessions
+                          route:
+                            cluster: upload-service
+                            timeout: 300s
+                        - match:
                             prefix: /api/uploads
                           route:
                             cluster: upload-service
@@ -170,6 +188,10 @@
                         - match:
                             safe_regex:
                               regex: "^/api/films/[^/]+/reviews/search$"
+                            headers:
+                              - name: ":method"
+                                string_match:
+                                  exact: QUERY
                           route:
                             cluster: review-service
                             timeout: 30s
@@ -180,6 +202,10 @@
                         - match:
                             safe_regex:
                               regex: "^/api/reviews/[^/]+/comments/search$"
+                            headers:
+                              - name: ":method"
+                                string_match:
+                                  exact: QUERY
                           route:
                             cluster: review-service
                             timeout: 30s
@@ -190,6 +216,10 @@
                         - match:
                             safe_regex:
                               regex: "^/api/comments/[^/]+/replies/search$"
+                            headers:
+                              - name: ":method"
+                                string_match:
+                                  exact: QUERY
                           route:
                             cluster: review-service
                             timeout: 30s
@@ -227,6 +257,61 @@
                           route:
                             cluster: review-service
                             timeout: 30s
+                        # CinemaStar guest film options
+                        - match:
+                            safe_regex:
+                              regex: "^/api/films/(actors|directors|types)/search$"
+                            headers:
+                              - name: ":method"
+                                string_match:
+                                  exact: "QUERY"
+                              - name: "cookie"
+                                present_match: false
+                              - name: "authorization"
+                                present_match: false
+                          request_headers_to_remove:
+                            - x-user-id
+                            - x-user-role
+                          route:
+                            cluster: film-service
+                            timeout: 30s
+                          typed_per_filter_config:
+                            envoy.filters.http.ext_authz:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
+                              disabled: true
+                        - match:
+                            path: /api/films/customer/search
+                            headers:
+                              - name: ":method"
+                                string_match:
+                                  exact: "QUERY"
+                              - name: "cookie"
+                                present_match: false
+                              - name: "authorization"
+                                present_match: false
+                          request_headers_to_remove:
+                            - x-user-id
+                            - x-user-role
+                          route:
+                            cluster: film-service
+                            timeout: 30s
+                          typed_per_filter_config:
+                            envoy.filters.http.ext_authz:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
+                              disabled: true
+                        - match:
+                            path: /api/films/customer/search
+                            headers:
+                              - name: ":method"
+                                string_match:
+                                  exact: "QUERY"
+                          route:
+                            cluster: film-service
+                            timeout: 30s
+                          typed_per_filter_config:
+                            envoy.filters.http.lua:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.LuaPerRoute
+                              name: film-query-cache
                         - match:
                             prefix: /api/films
                           route:
@@ -302,6 +387,17 @@
                           route:
                             cluster: payment-service
                             timeout: 30s
+                          typed_per_filter_config:
+                            envoy.filters.http.ext_authz:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
+                              disabled: true
+                        - match:
+                            path: /api/payments/webhooks/vnpay
+                            headers:
+                              - name: ':method'
+                                exact_match: GET
+                          route:
+                            cluster: payment-service
                           typed_per_filter_config:
                             envoy.filters.http.ext_authz:
                               "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
@@ -483,7 +579,6 @@
     - name: film-service
       connect_timeout: 1s
       type: LOGICAL_DNS
-      http2_protocol_options: {}
       lb_policy: ROUND_ROBIN
       load_assignment:
         cluster_name: film-service

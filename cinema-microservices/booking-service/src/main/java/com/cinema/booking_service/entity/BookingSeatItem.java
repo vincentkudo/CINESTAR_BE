@@ -18,6 +18,7 @@ import lombok.Getter;
 import lombok.Setter;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
@@ -54,6 +55,16 @@ public class BookingSeatItem {
 
     @Column(name = "time_created", nullable = false, updatable = false)
     private LocalDateTime timeCreated;
+
+    @Column(name = "qr_token_hash", length = 64, unique = true)
+    private String qrTokenHash;
+
+    @Column(name = "qr_token_encrypted", length = 128)
+    private String qrTokenEncrypted;
+
+    private Instant checkedInAt;
+    private UUID checkedInBy;
+    private UUID checkInRequestId;
 
     @PrePersist
     public void prePersist() {

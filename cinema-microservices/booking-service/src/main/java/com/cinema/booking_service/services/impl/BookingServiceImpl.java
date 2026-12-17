@@ -106,7 +106,7 @@ public class BookingServiceImpl implements BookingService {
     private final PaymentGrpcClient paymentGrpcClient;
     private final IdentityGrpcClient identityGrpcClient;
 
-    @Value("${booking.seat-lock-minutes:5}")
+    @Value("${booking.seat-lock-minutes:6}")
     private long seatLockMinutes;
 
     @Override
@@ -162,12 +162,14 @@ public class BookingServiceImpl implements BookingService {
             throw new BusinessException(ErrorCode.BOOKING_SHOWTIME_CINEMA_MISMATCH);
         }
         FilmGrpcClient.FilmSnapshot film = filmGrpcClient.getFilmById(showtime.getFilmId());
-        Map<String, SeatGrpcClient.SeatSnapshot> canonicalSeatSnapshotByCode =
-                validateAndResolveSeatSnapshots(showtime.getHallId(), seatItems, normalizedSeatCodes);
+        Map<String, SeatGrpcClient.SeatSnapshot> canonicalSeatSnapshotByCode = validateAndResolveSeatSnapshots(
+                showtime.getHallId(), seatItems, normalizedSeatCodes);
+        bookingRepository.lockShowtimeSeatAllocation(request.getShowtimeId());
         if (bookingSeatItemRepository.existsLockedSeatCodes(
                 request.getShowtimeId(),
                 normalizedSeatCodes,
-                EnumSet.of(BookingStatus.PENDING, BookingStatus.RESERVED, BookingStatus.CONFIRMED),
+                BookingStatus.SOLD_SEAT_STATUSES,
+                BookingStatus.HELD_SEAT_STATUSES,
                 LocalDateTime.now())) {
             throw new BusinessException(ErrorCode.SEAT_ALREADY_LOCKED);
         }
@@ -180,6 +182,16 @@ public class BookingServiceImpl implements BookingService {
         booking.setCinemaId(showtime.getCinemaId());
         booking.setFilmId(showtime.getFilmId());
         booking.setFilmTitle(film.getTitle());
+        try {
+            var cinema = cinemaGrpcClient.getCinemaById(showtime.getCinemaId());
+            var hall = showtime.getHallId() == null ? null : hallGrpcClient.getHallById(showtime.getHallId());
+            if (cinema != null)
+                booking.setTicketCinemaName(cinema.name());
+            if (hall != null)
+                booking.setTicketHallName(hall.name());
+        } catch (BusinessException ex) {
+            log.warn("Ticket venue names unavailable for showtime {}", request.getShowtimeId());
+        }
         booking.setShowtimeStartDateTime(showtime.getStartDateTime());
         booking.setShowtimeEndDateTime(showtime.getEndDateTime());
         booking.setBookingStatus(BookingStatus.RESERVED);
@@ -212,7 +224,8 @@ public class BookingServiceImpl implements BookingService {
         booking.setPayableAmount(booking.getFinalAmount());
 
         Duration ttl = Duration.ofMinutes(seatLockMinutes);
-        boolean locked = seatLockService.tryLockSeats(request.getShowtimeId(), normalizedSeatCodes, booking.getId(), ttl);
+        boolean locked = seatLockService.tryLockSeats(request.getShowtimeId(), normalizedSeatCodes, booking.getId(),
+                ttl);
         if (!locked) {
             throw new BusinessException(ErrorCode.SEAT_ALREADY_LOCKED);
         }
@@ -315,7 +328,7 @@ public class BookingServiceImpl implements BookingService {
         List<CinemaGrpcClient.CinemaSummary> cinemas = cinemaGrpcClient.getAllActiveCinemas().stream()
                 .filter(cinema -> cinema != null
                         && cinema.id() != null
-                && accessibleCinemaIds.contains(cinema.id()))
+                        && accessibleCinemaIds.contains(cinema.id()))
                 .toList();
         return buildBookingRevenueReport(cinemas, request);
     }
@@ -356,7 +369,6 @@ public class BookingServiceImpl implements BookingService {
                         "Mã rạp",
                         "Tên rạp",
                         "Tổng booking",
-                        "Số booking chờ xử lý",
                         "Số booking giữ chỗ",
                         "Số booking đã xác nhận",
                         "Số booking hết hạn",
@@ -366,7 +378,6 @@ public class BookingServiceImpl implements BookingService {
                                 item.cinemaId(),
                                 item.cinemaName(),
                                 item.totalBookings(),
-                                item.pendingCount(),
                                 item.reservedCount(),
                                 item.confirmedCount(),
                                 item.expiredCount(),
@@ -398,7 +409,7 @@ public class BookingServiceImpl implements BookingService {
         List<CinemaGrpcClient.CinemaSummary> cinemas = cinemaGrpcClient.getAllActiveCinemas().stream()
                 .filter(cinema -> cinema != null
                         && cinema.id() != null
-                && accessibleCinemaIds.contains(cinema.id()))
+                        && accessibleCinemaIds.contains(cinema.id()))
                 .toList();
         return buildShowtimePerformanceReport(cinemas, request);
     }
@@ -476,7 +487,8 @@ public class BookingServiceImpl implements BookingService {
 
         PaymentSessionSnapshotResponse paymentSession = null;
         if (HeaderNames.ROLE_CUSTOMER.equals(role)) {
-            log.info("CHECKOUT_CONTEXT_PAYMENT_LOOKUP_START bookingId={} requesterUserId={} requesterRole={}", id, requesterUserId, role);
+            log.info("CHECKOUT_CONTEXT_PAYMENT_LOOKUP_START bookingId={} requesterUserId={} requesterRole={}", id,
+                    requesterUserId, role);
             try {
                 paymentSession = paymentGrpcClient.getSessionByBookingId(id, requesterUserId, role);
                 log.info(
@@ -507,8 +519,7 @@ public class BookingServiceImpl implements BookingService {
             }
         }
 
-        boolean activeStatus = booking.getBookingStatus() == BookingStatus.PENDING
-                || booking.getBookingStatus() == BookingStatus.RESERVED;
+        boolean activeStatus = booking.getBookingStatus() == BookingStatus.RESERVED;
         boolean notExpired = booking.getReservedUntil() != null && booking.getReservedUntil().isAfter(now);
         boolean unpaid = booking.getPaymentStatus() != PaymentStatus.PAID;
         boolean paymentSessionAllowsPay = paymentSession == null || isPayableSessionStatus(paymentSession.getStatus());
@@ -536,7 +547,8 @@ public class BookingServiceImpl implements BookingService {
         validateCustomerRole(httpRequest);
         UUID userId = resolveUserId(httpRequest);
 
-        Booking booking = getActiveBookingOrThrow(id);
+        Booking booking = bookingRepository.findLockedByIdAndIsDeletedFalse(id)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         if (!userId.equals(booking.getUserId())) {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
@@ -768,7 +780,8 @@ public class BookingServiceImpl implements BookingService {
                 return cache.get(hallId);
             }
 
-            log.debug("CHECKOUT_CONTEXT_HALL_LOOKUP_START hallId={} bookingShowtimeId={}", hallId, booking.getShowtimeId());
+            log.debug("CHECKOUT_CONTEXT_HALL_LOOKUP_START hallId={} bookingShowtimeId={}", hallId,
+                    booking.getShowtimeId());
             String hallName = hallGrpcClient.getHallById(hallId).name();
             cache.put(hallId, hallName);
             log.debug(
@@ -796,7 +809,8 @@ public class BookingServiceImpl implements BookingService {
         }
     }
 
-    private Map<UUID, ShowtimeGrpcClient.ShowtimeSummary> prefetchShowtimeSummariesForBookingResponses(Collection<UUID> showtimeIds) {
+    private Map<UUID, ShowtimeGrpcClient.ShowtimeSummary> prefetchShowtimeSummariesForBookingResponses(
+            Collection<UUID> showtimeIds) {
         if (showtimeIds == null || showtimeIds.isEmpty()) {
             return Map.of();
         }
@@ -858,7 +872,7 @@ public class BookingServiceImpl implements BookingService {
                 FilterField.<BookingField>builder()
                         .field(BookingField.BOOKING_STATUS)
                         .operator("IN")
-                        .value(List.of(BookingStatus.PENDING, BookingStatus.RESERVED))
+                        .value(List.of(BookingStatus.RESERVED))
                         .build(),
                 FilterField.<BookingField>builder()
                         .field(BookingField.PAYMENT_STATUS)
@@ -878,7 +892,6 @@ public class BookingServiceImpl implements BookingService {
                         .field(BookingField.BOOKING_STATUS)
                         .operator("IN")
                         .value(List.of(
-                                BookingStatus.PENDING,
                                 BookingStatus.RESERVED,
                                 BookingStatus.EXPIRED))
                         .build(),
@@ -981,13 +994,13 @@ public class BookingServiceImpl implements BookingService {
                         scopedCinemaIds,
                         from,
                         to,
-                        EnumSet.of(BookingStatus.PENDING, BookingStatus.RESERVED, BookingStatus.CONFIRMED, BookingStatus.EXPIRED))
+                        EnumSet.of(BookingStatus.RESERVED, BookingStatus.CONFIRMED, BookingStatus.EXPIRED))
                 : bookingRepositoryImpl.findAllForBookingRevenueReport(
                         scopedCinemaIds,
                         requestedFilmIds,
                         from,
                         to,
-                        EnumSet.of(BookingStatus.PENDING, BookingStatus.RESERVED, BookingStatus.CONFIRMED, BookingStatus.EXPIRED));
+                        EnumSet.of(BookingStatus.RESERVED, BookingStatus.CONFIRMED, BookingStatus.EXPIRED));
 
         for (Booking booking : bookings) {
             BookingRevenueAccumulator accumulator = accumulatorMap.get(booking.getCinemaId());
@@ -1063,13 +1076,13 @@ public class BookingServiceImpl implements BookingService {
         List<UUID> scopeCinemaIds = resolveScopeCinemaIds(cinemas, requestedCinemaIds);
         List<ShowtimePerformanceItemResponse> allItems = List.of();
         if (!scopeCinemaIds.isEmpty()) {
-            List<BookingRepositoryImpl.ShowtimePerformanceAggregateRow> aggregates =
-                    bookingRepositoryImpl.findShowtimePerformanceAggregates(
-                    scopeCinemaIds,
-                    requestedFilmIds,
-                    from,
-                    to,
-                    EnumSet.of(BookingStatus.PENDING, BookingStatus.RESERVED, BookingStatus.CONFIRMED));
+            List<BookingRepositoryImpl.ShowtimePerformanceAggregateRow> aggregates = bookingRepositoryImpl
+                    .findShowtimePerformanceAggregates(
+                            scopeCinemaIds,
+                            requestedFilmIds,
+                            from,
+                            to,
+                            EnumSet.of(BookingStatus.RESERVED, BookingStatus.CONFIRMED));
             allItems = buildShowtimePerformanceItems(aggregates);
         }
 
@@ -1152,7 +1165,8 @@ public class BookingServiceImpl implements BookingService {
                     .cinemaId(aggregate.cinemaId())
                     .filmId(aggregate.filmId())
                     .hallId(showtime.getHallId())
-                    .startDateTime(aggregate.startDateTime() != null ? aggregate.startDateTime() : showtime.getStartDateTime())
+                    .startDateTime(
+                            aggregate.startDateTime() != null ? aggregate.startDateTime() : showtime.getStartDateTime())
                     .endDateTime(aggregate.endDateTime() != null ? aggregate.endDateTime() : showtime.getEndDateTime())
                     .totalBookings(aggregate.totalBookings())
                     .totalSeatsBooked(aggregate.totalSeatsBooked())
@@ -1277,8 +1291,10 @@ public class BookingServiceImpl implements BookingService {
     private Comparator<ShowtimePerformanceItemResponse> buildShowtimePerformanceComparator(
             List<SortField<ShowtimePerformanceField>> sortFields) {
         Comparator<ShowtimePerformanceItemResponse> defaultComparator = Comparator
-                .comparing(ShowtimePerformanceItemResponse::startDateTime, Comparator.nullsLast(Comparator.reverseOrder()))
-                .thenComparing(ShowtimePerformanceItemResponse::showtimeId, Comparator.nullsLast(Comparator.naturalOrder()));
+                .comparing(ShowtimePerformanceItemResponse::startDateTime,
+                        Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(ShowtimePerformanceItemResponse::showtimeId,
+                        Comparator.nullsLast(Comparator.naturalOrder()));
 
         if (sortFields == null || sortFields.isEmpty()) {
             return defaultComparator;
@@ -1289,10 +1305,9 @@ public class BookingServiceImpl implements BookingService {
             if (sort == null || sort.getField() == null) {
                 continue;
             }
-            Comparator<ShowtimePerformanceItemResponse> fieldComparator = (left, right) ->
-                    compareValues(
-                            getShowtimePerformanceFieldValue(left, sort.getField()),
-                            getShowtimePerformanceFieldValue(right, sort.getField()));
+            Comparator<ShowtimePerformanceItemResponse> fieldComparator = (left, right) -> compareValues(
+                    getShowtimePerformanceFieldValue(left, sort.getField()),
+                    getShowtimePerformanceFieldValue(right, sort.getField()));
             if ("DESC".equalsIgnoreCase(sort.getDirection())) {
                 fieldComparator = fieldComparator.reversed();
             }
@@ -1306,12 +1321,16 @@ public class BookingServiceImpl implements BookingService {
         if (!StringUtils.hasText(keyword) || item == null) {
             return true;
         }
-        return SearchTextUtils.containsIgnoreCase(item.showtimeId() == null ? null : item.showtimeId().toString(), keyword)
-                || SearchTextUtils.containsIgnoreCase(item.cinemaId() == null ? null : item.cinemaId().toString(), keyword)
+        return SearchTextUtils.containsIgnoreCase(item.showtimeId() == null ? null : item.showtimeId().toString(),
+                keyword)
+                || SearchTextUtils.containsIgnoreCase(item.cinemaId() == null ? null : item.cinemaId().toString(),
+                        keyword)
                 || SearchTextUtils.containsIgnoreCase(item.filmId() == null ? null : item.filmId().toString(), keyword)
                 || SearchTextUtils.containsIgnoreCase(item.hallId() == null ? null : item.hallId().toString(), keyword)
-                || SearchTextUtils.containsIgnoreCase(item.startDateTime() == null ? null : item.startDateTime().toString(), keyword)
-                || SearchTextUtils.containsIgnoreCase(item.endDateTime() == null ? null : item.endDateTime().toString(), keyword);
+                || SearchTextUtils.containsIgnoreCase(
+                        item.startDateTime() == null ? null : item.startDateTime().toString(), keyword)
+                || SearchTextUtils.containsIgnoreCase(item.endDateTime() == null ? null : item.endDateTime().toString(),
+                        keyword);
     }
 
     private boolean matchesAllShowtimePerformanceFilters(
@@ -1341,12 +1360,16 @@ public class BookingServiceImpl implements BookingService {
         Class<?> dataType = filter.getField().getDataType();
 
         return switch (operator) {
-            case "EQ" -> compareValues(fieldValue, ShowtimePerformanceField.convertValue(String.valueOf(rawValue), dataType)) == 0;
-            case "NEQ" -> compareValues(fieldValue, ShowtimePerformanceField.convertValue(String.valueOf(rawValue), dataType)) != 0;
+            case "EQ" -> compareValues(fieldValue,
+                    ShowtimePerformanceField.convertValue(String.valueOf(rawValue), dataType)) == 0;
+            case "NEQ" -> compareValues(fieldValue,
+                    ShowtimePerformanceField.convertValue(String.valueOf(rawValue), dataType)) != 0;
             case "LIKE" -> fieldValue instanceof String text
                     && SearchTextUtils.containsIgnoreCase(text, String.valueOf(rawValue));
-            case "GTE" -> compareValues(fieldValue, ShowtimePerformanceField.convertValue(String.valueOf(rawValue), dataType)) >= 0;
-            case "LTE" -> compareValues(fieldValue, ShowtimePerformanceField.convertValue(String.valueOf(rawValue), dataType)) <= 0;
+            case "GTE" -> compareValues(fieldValue,
+                    ShowtimePerformanceField.convertValue(String.valueOf(rawValue), dataType)) >= 0;
+            case "LTE" -> compareValues(fieldValue,
+                    ShowtimePerformanceField.convertValue(String.valueOf(rawValue), dataType)) <= 0;
             case "IN" -> matchesShowtimePerformanceInValues(fieldValue, rawValue, dataType);
             case "BETWEEN" -> matchesShowtimePerformanceBetweenValues(fieldValue, rawValue, dataType);
             default -> throw new BusinessException(ErrorCode.INVALID_INPUT);
@@ -1535,7 +1558,6 @@ public class BookingServiceImpl implements BookingService {
                         .cinemaId(cinema.id())
                         .cinemaName(cinema.name())
                         .totalBookings(0)
-                        .pendingCount(0)
                         .reservedCount(0)
                         .confirmedCount(0)
                         .expiredCount(0)
@@ -1585,10 +1607,9 @@ public class BookingServiceImpl implements BookingService {
             if (sort == null || sort.getField() == null) {
                 continue;
             }
-            Comparator<BookingRevenueItemResponse> fieldComparator = (left, right) ->
-                    compareValues(
-                            getBookingRevenueFieldValue(left, sort.getField()),
-                            getBookingRevenueFieldValue(right, sort.getField()));
+            Comparator<BookingRevenueItemResponse> fieldComparator = (left, right) -> compareValues(
+                    getBookingRevenueFieldValue(left, sort.getField()),
+                    getBookingRevenueFieldValue(right, sort.getField()));
             if ("DESC".equalsIgnoreCase(sort.getDirection())) {
                 fieldComparator = fieldComparator.reversed();
             }
@@ -1603,7 +1624,8 @@ public class BookingServiceImpl implements BookingService {
             return true;
         }
         return SearchTextUtils.containsIgnoreCase(item.cinemaName(), keyword)
-                || SearchTextUtils.containsIgnoreCase(item.cinemaId() == null ? null : item.cinemaId().toString(), keyword);
+                || SearchTextUtils.containsIgnoreCase(item.cinemaId() == null ? null : item.cinemaId().toString(),
+                        keyword);
     }
 
     private boolean matchesAllFilters(
@@ -1631,12 +1653,16 @@ public class BookingServiceImpl implements BookingService {
         Class<?> dataType = filter.getField().getDataType();
 
         return switch (operator) {
-            case "EQ" -> compareValues(fieldValue, BookingRevenueField.convertValue(String.valueOf(rawValue), dataType)) == 0;
-            case "NEQ" -> compareValues(fieldValue, BookingRevenueField.convertValue(String.valueOf(rawValue), dataType)) != 0;
+            case "EQ" ->
+                compareValues(fieldValue, BookingRevenueField.convertValue(String.valueOf(rawValue), dataType)) == 0;
+            case "NEQ" ->
+                compareValues(fieldValue, BookingRevenueField.convertValue(String.valueOf(rawValue), dataType)) != 0;
             case "LIKE" -> fieldValue instanceof String text
                     && SearchTextUtils.containsIgnoreCase(text, String.valueOf(rawValue));
-            case "GTE" -> compareValues(fieldValue, BookingRevenueField.convertValue(String.valueOf(rawValue), dataType)) >= 0;
-            case "LTE" -> compareValues(fieldValue, BookingRevenueField.convertValue(String.valueOf(rawValue), dataType)) <= 0;
+            case "GTE" ->
+                compareValues(fieldValue, BookingRevenueField.convertValue(String.valueOf(rawValue), dataType)) >= 0;
+            case "LTE" ->
+                compareValues(fieldValue, BookingRevenueField.convertValue(String.valueOf(rawValue), dataType)) <= 0;
             case "IN" -> matchesInValues(fieldValue, rawValue, dataType);
             case "BETWEEN" -> matchesBetweenValues(fieldValue, rawValue, dataType);
             default -> throw new BusinessException(ErrorCode.INVALID_INPUT);
@@ -1709,7 +1735,6 @@ public class BookingServiceImpl implements BookingService {
             case CINEMA_ID -> item.cinemaId();
             case CINEMA_NAME -> item.cinemaName();
             case TOTAL_BOOKINGS -> item.totalBookings();
-            case PENDING_COUNT -> item.pendingCount();
             case RESERVED_COUNT -> item.reservedCount();
             case CONFIRMED_COUNT -> item.confirmedCount();
             case EXPIRED_COUNT -> item.expiredCount();
@@ -1755,7 +1780,6 @@ public class BookingServiceImpl implements BookingService {
         if (items == null || items.isEmpty()) {
             return BookingRevenueSummaryResponse.builder()
                     .totalBookings(0)
-                    .pendingCount(0)
                     .reservedCount(0)
                     .confirmedCount(0)
                     .expiredCount(0)
@@ -1764,7 +1788,6 @@ public class BookingServiceImpl implements BookingService {
         }
 
         long totalBookings = 0L;
-        long pendingCount = 0L;
         long reservedCount = 0L;
         long confirmedCount = 0L;
         long expiredCount = 0L;
@@ -1774,7 +1797,6 @@ public class BookingServiceImpl implements BookingService {
                 continue;
             }
             totalBookings += item.totalBookings();
-            pendingCount += item.pendingCount();
             reservedCount += item.reservedCount();
             confirmedCount += item.confirmedCount();
             expiredCount += item.expiredCount();
@@ -1782,7 +1804,6 @@ public class BookingServiceImpl implements BookingService {
 
         return BookingRevenueSummaryResponse.builder()
                 .totalBookings(totalBookings)
-                .pendingCount(pendingCount)
                 .reservedCount(reservedCount)
                 .confirmedCount(confirmedCount)
                 .expiredCount(expiredCount)
@@ -1813,7 +1834,6 @@ public class BookingServiceImpl implements BookingService {
         private final UUID cinemaId;
         private final String cinemaName;
         private long totalBookings;
-        private long pendingCount;
         private long reservedCount;
         private long confirmedCount;
         private long expiredCount;
@@ -1828,9 +1848,7 @@ public class BookingServiceImpl implements BookingService {
                 return;
             }
             totalBookings++;
-            if (booking.getBookingStatus() == BookingStatus.PENDING) {
-                pendingCount++;
-            } else if (booking.getBookingStatus() == BookingStatus.RESERVED) {
+            if (booking.getBookingStatus() == BookingStatus.RESERVED) {
                 reservedCount++;
             } else if (booking.getBookingStatus() == BookingStatus.CONFIRMED) {
                 confirmedCount++;
@@ -1844,7 +1862,6 @@ public class BookingServiceImpl implements BookingService {
                     .cinemaId(cinemaId)
                     .cinemaName(cinemaName)
                     .totalBookings(totalBookings)
-                    .pendingCount(pendingCount)
                     .reservedCount(reservedCount)
                     .confirmedCount(confirmedCount)
                     .expiredCount(expiredCount)
@@ -1892,9 +1909,9 @@ public class BookingServiceImpl implements BookingService {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
 
-        boolean activeStatus = booking.getBookingStatus() == BookingStatus.PENDING
-                || booking.getBookingStatus() == BookingStatus.RESERVED;
-        boolean notExpired = booking.getReservedUntil() != null && booking.getReservedUntil().isAfter(LocalDateTime.now());
+        boolean activeStatus = booking.getBookingStatus() == BookingStatus.RESERVED;
+        boolean notExpired = booking.getReservedUntil() != null
+                && booking.getReservedUntil().isAfter(LocalDateTime.now());
         boolean unpaid = booking.getPaymentStatus() != PaymentStatus.PAID;
 
         if (!activeStatus || !notExpired || !unpaid) {
@@ -1993,8 +2010,8 @@ public class BookingServiceImpl implements BookingService {
             UUID hallId,
             List<CreateBookingRequest.SeatItem> seatItems,
             List<String> normalizedSeatCodes) {
-        Map<String, SeatGrpcClient.SeatSnapshot> canonicalSeatSnapshotByCode =
-                seatGrpcClient.getSeatSnapshotsByCodes(hallId, normalizedSeatCodes);
+        Map<String, SeatGrpcClient.SeatSnapshot> canonicalSeatSnapshotByCode = seatGrpcClient
+                .getSeatSnapshotsByCodes(hallId, normalizedSeatCodes);
         if (canonicalSeatSnapshotByCode.size() != normalizedSeatCodes.size()) {
             throw new BusinessException(ErrorCode.SEAT_NOT_FOUND);
         }
@@ -2051,7 +2068,8 @@ public class BookingServiceImpl implements BookingService {
     }
 
     private void validateOperatorRole(HttpServletRequest httpRequest) {
-        RequestAuthUtils.requireAnyRole(httpRequest, HeaderNames.ROLE_ADMIN, HeaderNames.ROLE_MANAGER, HeaderNames.ROLE_STAFF);
+        RequestAuthUtils.requireAnyRole(httpRequest, HeaderNames.ROLE_ADMIN, HeaderNames.ROLE_MANAGER,
+                HeaderNames.ROLE_STAFF);
     }
 
     private UUID resolveUserId(HttpServletRequest httpRequest) {

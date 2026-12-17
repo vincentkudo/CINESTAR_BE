@@ -17,9 +17,11 @@ import com.cinema.dto.response.CursorPageResponse;
 import com.cinema.dto.response.PageResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import jakarta.validation.groups.Default;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 import java.util.UUID;
 
@@ -31,14 +33,14 @@ public class FilmController extends BaseController {
 
     private final FilmService filmService;
 
-    @PostMapping("/search")
+    @RequestMapping(path = "/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<CursorPageResponse<FilmResponse>>> searchFilms(
             @Valid @RequestBody FilmCursorPageRequest request) {
         CursorPageResponse<FilmResponse> response = filmService.searchFilms(request);
         return ok(SuccessMessage.FILMS_SEARCHED, response);
     }
 
-    @PostMapping("/customer/search")
+    @RequestMapping(path = "/customer/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<CursorPageResponse<FilmResponse>>> searchCustomerFilms(
         @Valid @RequestBody FilmCursorPageRequest request,
         HttpServletRequest httpRequest) {
@@ -46,7 +48,7 @@ public class FilmController extends BaseController {
         return ok(SuccessMessage.FILMS_SEARCHED, response);
     }
 
-    @PostMapping("/directors/search")
+    @RequestMapping(path = "/directors/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<PageResponse<String>>> searchDirectors(
             @Valid @RequestBody PageRequest<FilmField> request) {
         PageResponse<String> response = filmService.searchDirectors(request);
@@ -68,7 +70,7 @@ public class FilmController extends BaseController {
 
     @PostMapping
     public ResponseEntity<APIResponse<ActionMessageResponse>> createFilm(
-            @Valid @RequestBody CreateFilmRequest request,
+            @Validated({Default.class, CreateFilmRequest.ManualCreation.class}) @RequestBody CreateFilmRequest request,
             HttpServletRequest httpRequest) {
         log.info("Request tạo phim: {}", request.getTitle());
         ActionMessageResponse response = filmService.createFilm(request, httpRequest);

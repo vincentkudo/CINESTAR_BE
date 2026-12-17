@@ -1,0 +1,30 @@
+x-local-backend: &local-backend
+  pull_policy: never
+
+services:
+  identity-service: *local-backend
+  user-service: *local-backend
+  film-service: *local-backend
+  showtime-service: *local-backend
+  booking-service: *local-backend
+  payment-service: *local-backend
+  upload-service: *local-backend
+  review-service: *local-backend
+  hall-service: *local-backend
+  seat-service: *local-backend
+  cinema-service: *local-backend
+  email-service: *local-backend
+  rabbitmq:
+    container_name: !reset null
+    ports: !override
+      - "127.0.0.1:25673:5672"
+      - "127.0.0.1:25674:15672"
+  postgres:
+    ports: !reset []
+  redis:
+    ports: !reset []
+  kafka:
+    ports: !reset []
+  envoy:
+    ports: !override
+      - "127.0.0.1:8443:443"

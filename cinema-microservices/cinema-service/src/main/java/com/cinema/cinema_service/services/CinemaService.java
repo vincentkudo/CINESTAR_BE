@@ -40,4 +40,8 @@ public interface CinemaService {
     List<CinemaResponse> getCinemasByManagerId(UUID managerId);
 
     List<CinemaResponse> getAccessibleCinemasByUserId(UUID userId, String role);
+
+    List<CinemaResponse> getAccessibleCinemaSummariesByUserId(UUID userId, String role);
+
+    List<UUID> getAccessibleCinemaIdsByUserId(UUID userId, String role);
 }

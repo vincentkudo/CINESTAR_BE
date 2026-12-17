@@ -4,11 +4,14 @@ import com.cinema.dto.request.PageRequest;
 import com.cinema.dto.response.PageResponse;
 import com.cinema.film_service.dto.request.FilmTypeField;
 import com.cinema.film_service.entity.FilmType;
+import com.cinema.film_service.mapper.FilmTypeMapper;
 import com.cinema.film_service.repository.FilmTypeRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
+import org.mapstruct.factory.Mappers;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.LocalDateTime;
@@ -23,6 +26,9 @@ class TypeServiceImplTest {
 
     @Mock
     private FilmTypeRepository filmTypeRepository;
+
+    @Spy
+    private FilmTypeMapper filmTypeMapper = Mappers.getMapper(FilmTypeMapper.class);
 
     @InjectMocks
     private TypeServiceImpl typeService;

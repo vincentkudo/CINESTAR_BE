@@ -38,6 +38,11 @@ import java.util.Locale;
 @RequiredArgsConstructor
 @Repository
 public class FilmRepositoryImpl {
+
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
+    public <T> T readPage(java.util.function.Supplier<T> query) {
+        return query.get();
+    }
     private static final String VIETNAMESE_ACCENTED_LOWER = "àáạảãăằắặẳẵâầấậẩẫđèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹ";
     private static final String VIETNAMESE_ASCII = "aaaaaaaaaaaaaaaaadeeeeeeeeeeeiiiiiooooooooooooooooouuuuuuuuuuuyyyyy";
 

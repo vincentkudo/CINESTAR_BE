@@ -54,6 +54,8 @@ services:
     image: ${IMAGE_REPO}/user-service:${IMAGE_TAG:-dev}
     pull_policy: always
     environment:
+      CINEMA_BOOKING_EVENTS_ENABLED: "true"
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       TZ: Asia/Ho_Chi_Minh
       JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Ho_Chi_Minh"
       JAVA_OPTS: "-Xms96m -Xmx320m -XX:+UseSerialGC -XX:MaxMetaspaceSize=192m -XX:ReservedCodeCacheSize=80m -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/tmp -XX:+ExitOnOutOfMemoryError"
@@ -84,14 +86,20 @@ services:
       - "9191"
       - "8091"
     depends_on:
-      - postgres
-      - redis
-      - rabbitmq
-      - cinema-service
+      postgres:
+        condition: service_started
+      redis:
+        condition: service_started
+      rabbitmq:
+        condition: service_started
+      cinema-service:
+        condition: service_started
+      kafka:
+        condition: service_healthy
     mem_limit: 576m
 
   film-service:
-    image: ${IMAGE_REPO}/film-service:${IMAGE_TAG:-dev}
+    image: ${IMAGE_REPO}/film-service:${FILM_SERVICE_IMAGE_TAG:-${IMAGE_TAG:-dev}}
     pull_policy: always
     environment:
       TZ: Asia/Ho_Chi_Minh
@@ -120,6 +128,18 @@ services:
       SHOWTIME_GRPC_PORT: 9194
       REVIEW_GRPC_HOST: review-service
       REVIEW_GRPC_PORT: 9198
+      FILM_SEARCH_ENABLED: ${FILM_SEARCH_ENABLED:-false}
+      FILM_IMPORT_CINESTAR_CRON: "${FILM_IMPORT_CINESTAR_CRON:-0 0 0 * * *}"
+      FILM_IMPORT_CGV_CRON: "${FILM_IMPORT_CGV_CRON:-0 0 0 * * *}"
+      FILM_IMPORT_CATALOG_CLEANUP_CRON: "${FILM_IMPORT_CATALOG_CLEANUP_CRON:-0 5 0 * * *}"
+      FILM_IMPORT_LIMIT: ${FILM_IMPORT_LIMIT:-100}
+      FILM_SEARCH_READ_ENABLED: ${FILM_SEARCH_READ_ENABLED:-true}
+      FILM_SEARCH_URL: ${FILM_SEARCH_URL:-http://elasticsearch:9200}
+      FILM_SEARCH_API_KEY: ${FILM_SEARCH_API_KEY:-}
+      FILM_SEARCH_CURSOR_KEY: ${FILM_SEARCH_CURSOR_KEY:-}
+      FILM_SEARCH_INDEX: ${FILM_SEARCH_INDEX:-cinestar-films-v1}
+      FILM_SEARCH_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      FILM_SEARCH_REPLICAS: ${FILM_SEARCH_REPLICAS:-0}
       GRPC_SERVER_PORT: 9192
       SERVER_PORT: 8092
     expose:
@@ -188,6 +208,9 @@ services:
     image: ${IMAGE_REPO}/booking-service:${IMAGE_TAG:-dev}
     pull_policy: always
     environment:
+      CINEMA_TICKETS_ENCRYPTION_KEY: ${CINEMA_TICKETS_ENCRYPTION_KEY:-}
+      CINEMA_BOOKING_EVENTS_ENABLED: "true"
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       TZ: Asia/Ho_Chi_Minh
       JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Ho_Chi_Minh"
       JAVA_OPTS: "-Xms96m -Xmx320m -XX:+UseSerialGC -XX:MaxMetaspaceSize=192m -XX:ReservedCodeCacheSize=80m -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/tmp -XX:+ExitOnOutOfMemoryError"
@@ -218,23 +241,31 @@ services:
       PAYMENT_GRPC_PORT: 9198
       GRPC_SERVER_PORT: 9195
       SERVER_PORT: 8095
-      BOOKING_SEAT_LOCK_MINUTES: ${BOOKING_SEAT_LOCK_MINUTES:-5}
+      BOOKING_SEAT_LOCK_MINUTES: ${BOOKING_SEAT_LOCK_MINUTES:-6}
       BOOKING_EXPIRATION_SCHEDULER_DELAY_MS: ${BOOKING_EXPIRATION_SCHEDULER_DELAY_MS:-1800000}
     expose:
       - "9195"
       - "8095"
     depends_on:
-      - postgres
-      - redis
-      - cinema-service
-      - identity-service
-      - film-service
+      postgres:
+        condition: service_started
+      redis:
+        condition: service_started
+      cinema-service:
+        condition: service_started
+      identity-service:
+        condition: service_started
+      film-service:
+        condition: service_started
+      kafka:
+        condition: service_healthy
     mem_limit: 640m
 
   payment-service:
     image: ${IMAGE_REPO}/payment-service:${IMAGE_TAG:-dev}
     pull_policy: always
     environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       TZ: Asia/Ho_Chi_Minh
       JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Ho_Chi_Minh"
       JAVA_OPTS: "-Xms96m -Xmx288m -XX:+UseSerialGC -XX:MaxMetaspaceSize=192m -XX:ReservedCodeCacheSize=80m -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/tmp -XX:+ExitOnOutOfMemoryError"
@@ -261,22 +292,33 @@ services:
       VIETQR_SECRET_KEY: ${VIETQR_SECRET_KEY:?VIETQR_SECRET_KEY is required}
       VIETQR_SYNC_CRON: ${VIETQR_SYNC_CRON:-0 0 3 1 * *}
       MOMO_BASE_URL: ${MOMO_BASE_URL:-https://test-payment.momo.vn}
-      MOMO_PARTNER_CODE: ${MOMO_PARTNER_CODE:?MOMO_PARTNER_CODE is required}
-      MOMO_ACCESS_KEY: ${MOMO_ACCESS_KEY:?MOMO_ACCESS_KEY is required}
-      MOMO_SECRET_KEY: ${MOMO_SECRET_KEY:?MOMO_SECRET_KEY is required}
-      MOMO_RETURN_URL: ${MOMO_RETURN_URL:?MOMO_RETURN_URL is required}
-      MOMO_IPN_URL: ${MOMO_IPN_URL:?MOMO_IPN_URL is required}
+      MOMO_PARTNER_CODE: ${MOMO_PARTNER_CODE:-}
+      MOMO_ACCESS_KEY: ${MOMO_ACCESS_KEY:-}
+      MOMO_SECRET_KEY: ${MOMO_SECRET_KEY:-}
+      MOMO_RETURN_URL: ${MOMO_RETURN_URL:-}
+      MOMO_IPN_URL: ${MOMO_IPN_URL:-}
       MOMO_REQUEST_TYPE: ${MOMO_REQUEST_TYPE:-captureWallet}
       MOMO_LANG: ${MOMO_LANG:-vi}
+      VNPAY_TMN_CODE: ${VNPAY_TMN_CODE:-}
+      VNPAY_HASH_SECRET: ${VNPAY_HASH_SECRET:-}
+      VNPAY_PAY_URL: ${VNPAY_PAY_URL:-https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}
+      VNPAY_QUERY_URL: ${VNPAY_QUERY_URL:-https://sandbox.vnpayment.vn/merchant_webapi/api/transaction}
+      VNPAY_RETURN_URL: ${VNPAY_RETURN_URL:-http://localhost:5173/booking/result}
       PAYMENT_EXPIRATION_SCHEDULER_DELAY_MS: ${PAYMENT_EXPIRATION_SCHEDULER_DELAY_MS:-60000}
       SERVER_PORT: 8098
     expose:
       - "8098"
     depends_on:
-      - postgres
-      - booking-service
-      - film-service
-      - cinema-service
+      postgres:
+        condition: service_started
+      booking-service:
+        condition: service_started
+      film-service:
+        condition: service_started
+      cinema-service:
+        condition: service_started
+      kafka:
+        condition: service_healthy
     mem_limit: 576m
 
   upload-service:
@@ -299,7 +341,12 @@ services:
       UPLOAD_IMAGE_MAX_FILE_COUNT: ${UPLOAD_IMAGE_MAX_FILE_COUNT:-5}
       UPLOAD_IMAGE_MAX_SIZE: ${UPLOAD_IMAGE_MAX_SIZE:-10MB}
       UPLOAD_VIDEO_MAX_SIZE: ${UPLOAD_VIDEO_MAX_SIZE:-10GB}
-      UPLOAD_VIDEO_CHUNK_SIZE: ${UPLOAD_VIDEO_CHUNK_SIZE:-20MB}
+      UPLOAD_VIDEO_CHUNK_SIZE: ${UPLOAD_VIDEO_CHUNK_SIZE:-16MB}
+      UPLOAD_VIDEO_MAX_WRITERS: ${UPLOAD_VIDEO_MAX_WRITERS:-4}
+      UPLOAD_VIDEO_MAX_SESSIONS: ${UPLOAD_VIDEO_MAX_SESSIONS:-10}
+      UPLOAD_VIDEO_RESERVED_CAPACITY: ${UPLOAD_VIDEO_RESERVED_CAPACITY:-10GB}
+      UPLOAD_VIDEO_DISK_RESERVE: ${UPLOAD_VIDEO_DISK_RESERVE:-1GB}
+      UPLOAD_VIDEO_WRITE_RATE_PER_STREAM: ${UPLOAD_VIDEO_WRITE_RATE_PER_STREAM:-4MB}
       UPLOAD_VIDEO_SESSION_TTL_MINUTES: ${UPLOAD_VIDEO_SESSION_TTL_MINUTES:-120}
       UPLOAD_CLEANUP_CRON: ${UPLOAD_CLEANUP_CRON:-0 */15 * * * *}
     expose:
@@ -442,9 +489,14 @@ services:
     image: ${IMAGE_REPO}/email-service:${IMAGE_TAG:-dev}
     pull_policy: always
     environment:
+      CINEMA_BOOKING_EVENTS_ENABLED: "true"
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      CINEMA_BOOKING_EVENTS_EMAIL_DB_URL: jdbc:postgresql://postgres:5432/postgres
+      CINEMA_BOOKING_EVENTS_EMAIL_DB_USER: postgres
+      CINEMA_BOOKING_EVENTS_EMAIL_DB_PASSWORD: "123456"
       TZ: Asia/Ho_Chi_Minh
       JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Ho_Chi_Minh"
-      JAVA_OPTS: "-Xms48m -Xmx128m -XX:+UseSerialGC -XX:MaxMetaspaceSize=96m -XX:ReservedCodeCacheSize=48m -XX:+ExitOnOutOfMemoryError"
+      JAVA_OPTS: "-Xms48m -Xmx128m -XX:+UseSerialGC -XX:MaxMetaspaceSize=192m -XX:ReservedCodeCacheSize=32m -XX:+ExitOnOutOfMemoryError"
       SPRINGDOC_API_DOCS_ENABLED: "false"
       SPRINGDOC_SWAGGER_UI_ENABLED: "false"
       MAIL_HOST: ${MAIL_HOST:?MAIL_HOST is required}
@@ -460,10 +512,15 @@ services:
     expose:
       - "8093"
     depends_on:
-      - postgres
-      - redis
-      - rabbitmq
-    mem_limit: 160m
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      rabbitmq:
+        condition: service_started
+      kafka:
+        condition: service_healthy
+    mem_limit: 384m
   postgres:
     image: postgres:16
     container_name: pg
@@ -476,6 +533,11 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./postgres-init:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
     mem_limit: 300m
 
   redis:
@@ -522,6 +584,31 @@ services:
       - rabbitmq_data:/var/lib/rabbitmq
     mem_limit: 100m
 
+  kafka:
+    image: apache/kafka:4.1.2
+    ports:
+      - "127.0.0.1:19092:19092"
+    environment:
+      KAFKA_HEAP_OPTS: -Xms128m -Xmx256m
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:29092,HOST://:19092,CONTROLLER://:29093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,HOST://localhost:19092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "kafka:29092", "--list"]
+      interval: 10s
+      timeout: 8s
+      retries: 12
+
   envoy:
     image: envoyproxy/envoy:v1.31.2
     container_name: api-gateway
@@ -531,6 +618,7 @@ services:
       - "9901:9901"
     volumes:
       - ./envoy/envoy.prod.yaml:/etc/envoy/envoy.yaml:ro
+      - ./envoy/film-query-cache.lua:/etc/envoy/film-query-cache.lua:ro
       - ./envoy/certs:/etc/envoy/certs:ro
     command:
       ["-c", "/etc/envoy/envoy.yaml", "--service-cluster", "cinema-gateway"]
@@ -546,6 +634,7 @@ volumes:
   pgdata:
   redis_data:
   rabbitmq_data:
+  kafka_data:
   upload_data:
 
 networks:

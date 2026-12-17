@@ -23,6 +23,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.UUID;
@@ -60,13 +61,22 @@ public class PromotionController extends BaseController {
         return ok(SuccessMessage.PROMOTION_FETCHED, promotionService.getPromotionById(id, httpRequest));
     }
 
-    @PostMapping("/search")
+    @RequestMapping(path = "/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<PageResponse<PromotionResponse>>> searchPromotions(
             @Valid @RequestBody PageRequest<PromotionField> request,
             HttpServletRequest httpRequest) {
         RequestAuthUtils.requireAnyRole(httpRequest, HeaderNames.ROLE_ADMIN, HeaderNames.ROLE_MANAGER,
                 HeaderNames.ROLE_STAFF);
         return ok(SuccessMessage.PROMOTIONS_SEARCHED, promotionService.searchPromotions(request, httpRequest));
+    }
+
+    @DeleteMapping("/{id}/cinemas/{cinemaId}")
+    public ResponseEntity<APIResponse<ActionMessageResponse>> removePromotionCinema(
+            @PathVariable UUID id,
+            @PathVariable UUID cinemaId,
+            HttpServletRequest httpRequest) {
+        RequestAuthUtils.requireAnyRole(httpRequest, HeaderNames.ROLE_ADMIN, HeaderNames.ROLE_MANAGER);
+        return ok(SuccessMessage.PROMOTION_UPDATED, promotionService.removePromotionCinema(id, cinemaId, httpRequest));
     }
 
     @DeleteMapping("/{id}")

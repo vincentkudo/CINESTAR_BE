@@ -17,7 +17,10 @@ import com.cinema.grpc.user.AdjustUserLoyaltyPointsReply;
 import com.cinema.grpc.user.AdjustUserLoyaltyPointsRequest;
 import com.cinema.grpc.user.GetUserBasicByIdReply;
 import com.cinema.grpc.user.GetUserBasicByIdRequest;
+import com.cinema.grpc.user.GetUserDirectoryReply;
+import com.cinema.grpc.user.GetUserDirectoryRequest;
 import com.cinema.grpc.user.UserBasicPayload;
+import com.cinema.grpc.user.UserDirectoryPayload;
 import com.cinema.grpc.user.UserInternalServiceGrpc;
 import com.cinema.user_service.dto.request.RegisterCustomerRequest;
 import com.cinema.user_service.dto.request.RegisterManagerRequest;
@@ -222,6 +225,29 @@ public class UserInternalGrpcService extends UserInternalServiceGrpc.UserInterna
             AdjustUserLoyaltyPointsRequest request,
             StreamObserver<AdjustUserLoyaltyPointsReply> responseObserver) {
         handleLoyaltyPointsAdjustment(request, responseObserver, false);
+    }
+
+    @Override
+    public void getUserDirectory(GetUserDirectoryRequest request, StreamObserver<GetUserDirectoryReply> observer) {
+        GetUserDirectoryReply.Builder reply = GetUserDirectoryReply.newBuilder();
+        try {
+            var ids = request.getUserIdsList().stream().map(UUID::fromString).distinct().toList();
+            var users = userService.getUserDirectory(ids);
+            reply.setSuccess(true).addAllUsers(users.stream()
+                    .map(user -> UserDirectoryPayload.newBuilder()
+                            .setId(user.id().toString())
+                            .setName(blankToEmpty(user.name()))
+                            .setMaskedCccd(blankToEmpty(user.maskedCccd()))
+                            .build())
+                    .toList());
+        } catch (IllegalArgumentException ex) {
+            reply.setErrorKey(ErrorCode.INVALID_FORMAT.name());
+        } catch (RuntimeException ex) {
+            log.error("Could not load user directory entries", ex);
+            reply.setErrorKey(ErrorCode.INTERNAL_ERROR.name());
+        }
+        observer.onNext(reply.build());
+        observer.onCompleted();
     }
 
     @Override

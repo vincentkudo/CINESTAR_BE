@@ -1,4 +1,18 @@
 spring:
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:19092}
+    consumer:
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+    listener:
+      ack-mode: record
+    producer:
+      acks: all
+      properties:
+        "[enable.idempotence]": true
+        "[max.block.ms]": 5000
+        "[request.timeout.ms]": 5000
+        "[delivery.timeout.ms]": 8000
   application:
     name: ${APP_NAME:user-service}
 
@@ -60,14 +74,18 @@ spring:
           max-interval: 30000
   grpc:
     client:
-      channels:
+      channel:
         cinema:
-          address: ${CINEMA_GRPC_HOST:localhost}:${CINEMA_GRPC_PORT:9196}
+          target: "static://${CINEMA_GRPC_HOST:localhost}:${CINEMA_GRPC_PORT:9196}"
         identity:
-          address: ${IDENTITY_GRPC_HOST:localhost}:${IDENTITY_GRPC_PORT:9190}
+          target: "static://${IDENTITY_GRPC_HOST:localhost}:${IDENTITY_GRPC_PORT:9190}"
     server:
       port: ${GRPC_SERVER_PORT:9191}
 server:
   port: ${SERVER_PORT:8091}
   http2:
     enabled: true
+
+cinema:
+  booking-events:
+    enabled: ${CINEMA_BOOKING_EVENTS_ENABLED:false}

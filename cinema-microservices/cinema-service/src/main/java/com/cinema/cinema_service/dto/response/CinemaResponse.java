@@ -36,4 +36,5 @@ public class CinemaResponse {
     LocalDateTime createdAt;
     LocalDateTime updatedAt;
     List<UUID> staffIds;
+    List<CinemaStaffSummary> staffs;
 }

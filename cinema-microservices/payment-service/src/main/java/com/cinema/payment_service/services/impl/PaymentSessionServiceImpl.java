@@ -3,7 +3,6 @@ package com.cinema.payment_service.services.impl;
 import com.cinema.Enum.SuccessMessage;
 import com.cinema.exception.BusinessException;
 import com.cinema.exception.ErrorCode;
-import com.cinema.payment_service.config.MomoGatewayProperties;
 import com.cinema.payment_service.dto.request.CinemaRevenueField;
 import com.cinema.payment_service.dto.request.CinemaRevenueReportRequest;
 import com.cinema.payment_service.dto.request.CreatePaymentSessionRequest;
@@ -45,8 +44,15 @@ import com.cinema.payment_service.repository.PaymentTransactionPromotionReposito
 import com.cinema.payment_service.repository.PromotionRepository;
 import com.cinema.payment_service.services.PaymentCustomerRankSettlementOutboxService;
 import com.cinema.payment_service.services.PaymentSessionService;
-import com.cinema.payment_service.services.PaymentLoyaltyOutboxService;
-import com.cinema.payment_service.support.MomoPaymentGatewayClient;
+import com.cinema.messaging.PaymentSucceededEvent;
+import com.cinema.payment_service.messaging.PaymentSucceededOutboxEntry;
+import com.cinema.payment_service.messaging.PaymentSucceededOutboxRepository;
+import com.cinema.payment_service.vnpay.VnpayRefundOutboxEntry;
+import com.cinema.payment_service.vnpay.VnpayRefundOutboxRepository;
+import com.cinema.payment_service.support.MomoPaymentGateway;
+import com.cinema.payment_service.support.GatewayPaymentNotification;
+import com.cinema.payment_service.support.GatewayPaymentNotification.Outcome;
+import com.cinema.payment_service.support.VnpayPaymentGateway;
 import com.cinema.payment_service.support.PromotionEngine;
 import com.cinema.payment_service.support.PromotionQuote;
 import com.cinema.payment_service.support.RevenueReportSupport;
@@ -75,7 +81,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.EnumSet;
 import java.util.UUID;
+import java.time.Instant;
 import java.util.stream.Collectors;
 
 @Service
@@ -94,13 +102,14 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
     private final UserGrpcClient userGrpcClient;
     private final PaymentTransactionPromotionRepository paymentTransactionPromotionRepository;
     private final PromotionRepository promotionRepository;
-    private final MomoGatewayProperties momoGatewayProperties;
-    private final MomoPaymentGatewayClient momoPaymentGatewayClient;
+    private final MomoPaymentGateway momoPaymentGateway;
+    private final VnpayPaymentGateway vnpayPaymentGateway;
     private final PromotionEngine promotionEngine;
     private final RevenueReportSupport revenueReportSupport;
     private final PaymentMapper paymentMapper;
     private final ObjectMapper objectMapper;
-    private final PaymentLoyaltyOutboxService paymentLoyaltyOutboxService;
+    private final PaymentSucceededOutboxRepository paymentSucceededOutboxRepository;
+    private final VnpayRefundOutboxRepository vnpayRefundOutboxRepository;
     private final PaymentCustomerRankSettlementOutboxService paymentCustomerRankSettlementOutboxService;
 
     @Override
@@ -118,12 +127,38 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
         }
 
         UUID bookingId = request.getBookingId();
+        paymentTransactionRepository.lockCheckout(bookingId);
         String requestedPromotionCode = normalizePromotionCode(request.getPromotionCode());
         UUID requestedPromotionId = request.getPromotionId();
         validateRequestedLoyaltyPointsUnit(request.getLoyaltyPointsUsed());
         long requestedLoyaltyPointsUsed = normalizeRequestedLoyaltyPoints(request.getLoyaltyPointsUsed());
         BookingGrpcClient.BookingPaymentContext bookingContext = bookingGrpcClient.getBookingPaymentContext(bookingId);
         ensureRequesterCanCreateSessionForBooking(requesterUserId, requesterRole, bookingContext);
+        UUID idempotencyKey = request.getIdempotencyKey();
+        String invoiceNumber = idempotencyKey == null ? null : "PAY-" + bookingId + "-" + idempotencyKey;
+        String fingerprint = idempotencyKey == null ? null
+                : requestedPromotionId + "|" + requestedLoyaltyPointsUsed + "|" + requestedPromotionCode;
+        if (invoiceNumber != null) {
+            PaymentTransaction previous = paymentTransactionRepository.findByOrderInvoiceNumber(invoiceNumber)
+                    .orElse(null);
+            if (previous != null) {
+                if (!fingerprint.equals(previous.getCheckoutRequestFingerprint())) {
+                    throw new BusinessException(ErrorCode.BAD_REQUEST);
+                }
+                if (requiresTransactionOwnershipCheck(requesterRole)) {
+                    ensureRequesterOwnsTransaction(previous, requesterUserId);
+                }
+                return ActionMessageResponse.builder()
+                        .message(SuccessMessage.PAYMENT_SESSION_CREATED.getMessage())
+                        .build();
+            }
+        }
+        if (paymentTransactionRepository.findFirstByBookingIdAndStatusOrderByTimeCreatedDesc(
+                bookingId, PaymentTransactionStatus.PAID).isPresent()) {
+            return ActionMessageResponse.builder()
+                    .message(SuccessMessage.PAYMENT_SESSION_CREATED.getMessage())
+                    .build();
+        }
         ensureBookable(bookingContext);
 
         if ("PAID".equalsIgnoreCase(bookingContext.paymentStatus())
@@ -133,6 +168,9 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
                     PaymentTransactionStatus.PAID)
                     .orElseGet(() -> paymentTransactionRepository.findFirstByBookingIdOrderByTimeCreatedDesc(bookingId)
                             .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND)));
+            return ActionMessageResponse.builder()
+                    .message(SuccessMessage.PAYMENT_SESSION_CREATED.getMessage())
+                    .build();
         }
 
         PaymentTransaction latest = paymentTransactionRepository.findFirstByBookingIdOrderByTimeCreatedDesc(bookingId)
@@ -141,7 +179,7 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
             if (requiresTransactionOwnershipCheck(requesterRole)) {
                 ensureRequesterOwnsTransaction(latest, requesterUserId);
             }
-            if (isReusable(latest, bookingContext)
+            if (idempotencyKey == null && isReusable(latest, bookingContext, vnpayPaymentGateway.paymentMethod())
                     && canReuseLatestTransaction(
                             latest,
                             requestedPromotionId,
@@ -169,10 +207,16 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
         transaction.setTicketSubtotalSnapshot(normalizeAmount(bookingContext.ticketSubtotal()));
         transaction.setProductSubtotalSnapshot(normalizeAmount(bookingContext.productSubtotal()));
         transaction.setCurrency("VND");
-        transaction.setPaymentMethod("MOMO_QR");
-        transaction.setOrderInvoiceNumber(buildInvoiceNumber(bookingContext.bookingId()));
+        transaction.setPaymentMethod(vnpayPaymentGateway.paymentMethod());
+        transaction.setOrderInvoiceNumber(
+                invoiceNumber == null ? buildInvoiceNumber(bookingContext.bookingId()) : invoiceNumber);
+        transaction.setCheckoutRequestFingerprint(fingerprint);
         transaction.setStatus(PaymentTransactionStatus.PENDING);
-        transaction.setExpiresAt(bookingContext.reservedUntil());
+        LocalDateTime holdUntil = bookingContext.reservedUntil();
+        if (holdUntil == null || !holdUntil.minusMinutes(1).isAfter(LocalDateTime.now())) {
+            throw new BusinessException(ErrorCode.BOOKING_EXPIRED);
+        }
+        transaction.setExpiresAt(holdUntil.minusMinutes(1));
 
         List<PromotionQuote> appliedPromotions = applyPromotionIfNeeded(
                 transaction,
@@ -187,54 +231,16 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
                 appliedPromotions,
                 resolveSnapshotPayableAmount(transaction));
 
-        transaction.setPayUrl(momoGatewayProperties.getRedirectUrl());
-        PaymentTransaction persistedTransaction = paymentTransactionRepository.saveAndFlush(transaction);
-        log.info(
-                "MOMO_CREATE_PERSISTED transactionId={} bookingId={} orderId={} requestId={} status={} expiresAt={} amount={}",
-                persistedTransaction.getId(),
-                persistedTransaction.getBookingId(),
-                persistedTransaction.getOrderInvoiceNumber(),
-                persistedTransaction.getOrderInvoiceNumber(),
-                persistedTransaction.getStatus(),
-                persistedTransaction.getExpiresAt(),
-                persistedTransaction.getAmount());
-        log.info(
-                "MOMO_CREATE_REQUEST transactionId={} bookingId={} orderId={} requestId={} redirectUrl={} ipnUrl={} amount={}",
-                persistedTransaction.getId(),
-                persistedTransaction.getBookingId(),
-                persistedTransaction.getOrderInvoiceNumber(),
-                persistedTransaction.getOrderInvoiceNumber(),
-                momoGatewayProperties.getRedirectUrl(),
-                momoGatewayProperties.getIpnUrl(),
-                persistedTransaction.getAmount());
-
-        MomoPaymentGatewayClient.MomoCheckoutResult checkoutResult = momoPaymentGatewayClient.createCheckout(
-                persistedTransaction,
-                bookingContext);
-        persistedTransaction.setPayUrl(checkoutResult.payUrl());
-        persistedTransaction.setCheckoutPayloadJson(checkoutResult.requestPayloadJson());
-        persistedTransaction.setResponsePayloadJson(checkoutResult.responsePayloadJson());
-        String responseResultCode = extractCheckoutResponseField(checkoutResult.responsePayloadJson(), "resultCode");
-        String responseMessage = extractCheckoutResponseField(checkoutResult.responsePayloadJson(), "message");
-        log.info(
-                "MOMO_CREATE_RESPONSE transactionId={} bookingId={} orderId={} requestId={} resultCode={} message={} payUrl={} qrCodeUrl={}",
-                persistedTransaction.getId(),
-                persistedTransaction.getBookingId(),
-                persistedTransaction.getOrderInvoiceNumber(),
-                persistedTransaction.getOrderInvoiceNumber(),
-                responseResultCode,
-                responseMessage,
-                checkoutResult.payUrl(),
-                checkoutResult.qrCodeUrl());
-        PaymentTransaction savedTransaction = paymentTransactionRepository.save(persistedTransaction);
-        log.info(
-                "MOMO_CREATE_SAVED transactionId={} bookingId={} orderId={} requestId={} status={} expiresAt={}",
-                savedTransaction.getId(),
-                savedTransaction.getBookingId(),
-                savedTransaction.getOrderInvoiceNumber(),
-                savedTransaction.getOrderInvoiceNumber(),
-                savedTransaction.getStatus(),
-                savedTransaction.getExpiresAt());
+        var attributes = org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
+        String clientIp = attributes instanceof org.springframework.web.context.request.ServletRequestAttributes servlet
+                ? servlet.getRequest().getRemoteAddr()
+                : "127.0.0.1";
+        var checkout = vnpayPaymentGateway.openCheckout(transaction, bookingContext, clientIp);
+        transaction.setPayUrl(checkout.getPayUrl());
+        transaction.setCheckoutPayloadJson(checkout.getRequestPayloadJson());
+        transaction.setResponsePayloadJson(checkout.getResponsePayloadJson());
+        PaymentTransaction savedTransaction = paymentTransactionRepository.saveAndFlush(transaction);
+        vnpayPaymentGateway.scheduleReconciliation(savedTransaction);
         savePromotionSnapshots(savedTransaction, appliedPromotions);
         return ActionMessageResponse.builder()
                 .message(SuccessMessage.PAYMENT_SESSION_CREATED.getMessage())
@@ -247,34 +253,43 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
         if (bookingId == null || requesterUserId == null) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
-        PaymentTransaction transaction = paymentTransactionRepository
-                .findFirstByBookingIdOrderByTimeCreatedDesc(bookingId)
+        PaymentTransaction transaction = paymentSucceededOutboxRepository.findByBookingId(bookingId)
+                .flatMap(entry -> paymentTransactionRepository.findById(entry.getId()))
+                .or(() -> paymentTransactionRepository.findFirstByBookingIdAndStatusOrderByTimeCreatedDesc(
+                        bookingId, PaymentTransactionStatus.PAID))
+                .or(() -> paymentTransactionRepository.findFirstByBookingIdOrderByTimeCreatedDesc(bookingId))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         ensureRequesterCanViewSession(transaction, requesterUserId, requesterRole);
         return toPaymentSessionResponse(transaction);
     }
 
     @Override
-    @Transactional(noRollbackFor = BusinessException.class)
+    @Transactional
     public ActionMessageResponse completeSession(UUID bookingId, UUID requesterUserId, String requesterRole) {
         if (bookingId == null || requesterUserId == null) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
 
+        paymentTransactionRepository.lockCheckout(bookingId);
         PaymentTransaction transaction = paymentTransactionRepository
                 .findFirstByBookingIdOrderByTimeCreatedDesc(bookingId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         ensureRequesterCanCompleteSession(transaction, requesterUserId, requesterRole);
+        if ("VNPAY".equals(transaction.getPaymentMethod())) {
+            throw new BusinessException(ErrorCode.PAYMENT_SESSION_STATUS_INVALID);
+        }
 
         if (transaction.getStatus() == PaymentTransactionStatus.PAID) {
-            enqueueLoyaltySync(transaction, "completeSession:alreadyPaid");
-            enqueuePaymentSettlement(transaction, "completeSession:alreadyPaid");
             return ActionMessageResponse.builder()
                     .message(SuccessMessage.PAYMENT_SESSION_COMPLETED.getMessage())
                     .build();
         }
-        if (transaction.getStatus() != PaymentTransactionStatus.PENDING) {
+        if (hasOtherCollectedPayment(transaction)
+                || transaction.getStatus() != PaymentTransactionStatus.PENDING) {
             throw new BusinessException(ErrorCode.PAYMENT_SESSION_STATUS_INVALID);
+        }
+        if (!transaction.getExpiresAt().isAfter(LocalDateTime.now())) {
+            throw new BusinessException(ErrorCode.BOOKING_EXPIRED);
         }
         ensurePromotionUsageAvailable(transaction);
 
@@ -294,38 +309,8 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
                 normalizedRole,
                 transaction.getAmount());
 
-        try {
-            bookingGrpcClient.confirmBookingPayment(
-                    transaction.getBookingId(),
-                    transaction.getAmount(),
-                    transaction.getPaymentMethod(),
-                    transaction.getProviderRef(),
-                    transaction.getOrderInvoiceNumber(),
-                    transaction.getLoyaltyPointsUsed(),
-                    transaction.getLoyaltyPointsEarned());
-        } catch (BusinessException ex) {
-            log.warn(
-                    "PAYMENT_COMPLETE_CONFIRM_BOOKING_FAILED transactionId={} bookingId={} requesterUserId={} requesterRole={} errorCode={}",
-                    transaction.getId(),
-                    transaction.getBookingId(),
-                    requesterUserId,
-                    normalizedRole,
-                    ex.getErrorCode().name());
-            transaction.setFailureReason("BOOKING_CONFIRM_FAILED:" + ex.getErrorCode().name());
-            paymentTransactionRepository.save(transaction);
-            throw ex;
-        }
-
-        enqueueLoyaltySync(transaction, "completeSession");
+        enqueuePaymentSucceeded(transaction, null);
         enqueuePaymentSettlement(transaction, "completeSession");
-
-        log.info(
-                "PAYMENT_COMPLETE_CONFIRMED transactionId={} bookingId={} requesterUserId={} requesterRole={} status={}",
-                transaction.getId(),
-                transaction.getBookingId(),
-                requesterUserId,
-                normalizedRole,
-                transaction.getStatus());
         return ActionMessageResponse.builder()
                 .message(SuccessMessage.PAYMENT_SESSION_COMPLETED.getMessage())
                 .build();
@@ -567,8 +552,11 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
     @Transactional(readOnly = true)
     public byte[] exportFilmRevenueReport(FilmRevenueReportRequest request, HttpServletRequest httpRequest) {
         validateFilmRevenueReportRequest(request);
-        List<FilmRevenueItemResponse> selectedItems = filterSelectedFilmRevenueItems(
+        List<FilmRevenueItemResponse> pageRequestFilteredItems = filterFilmRevenueItems(
                 loadFilmRevenueItems(request, httpRequest),
+                request.getPageRequest());
+        List<FilmRevenueItemResponse> selectedItems = filterSelectedFilmRevenueItems(
+                pageRequestFilteredItems,
                 request.getSelectedIds());
 
         return ExcelExportUtils.exportSingleSheet(
@@ -616,31 +604,13 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
     @Override
     @Transactional
     public WebhookProcessingResult handleMomoWebhook(MomoIpnRequest request) {
-        log.info(
-                "MOMO_IPN_RECEIVED orderId={} requestId={} resultCode={} transId={} responseTime={}",
-                request == null ? "" : safeWebhookPart(request.orderId()),
-                request == null ? "" : safeWebhookPart(request.requestId()),
-                request == null || request.resultCode() == null ? "" : request.resultCode(),
-                request == null || request.transId() == null ? "" : request.transId(),
-                request == null || request.responseTime() == null ? "" : request.responseTime());
-        return processMomoCallback(request, "MOMO_IPN");
+        return processMomoCallback(request);
     }
 
     @Override
     @Transactional
     public WebhookProcessingResult handleMomoReturn(MomoIpnRequest request) {
-        // Ghi log ngay khi MoMo redirect/webhook quay về để có dữ liệu truy vết:
-        // biết request nào tới, mã giao dịch nào, resultCode bao nhiêu.
-        log.info(
-                "MOMO_RETURN_RECEIVED orderId={} requestId={} resultCode={} transId={} responseTime={}",
-                request == null ? "" : safeWebhookPart(request.orderId()),
-                request == null ? "" : safeWebhookPart(request.requestId()),
-                request == null || request.resultCode() == null ? "" : request.resultCode(),
-                request == null || request.transId() == null ? "" : request.transId(),
-                request == null || request.responseTime() == null ? "" : request.responseTime());
-        // Không xử lý logic trực tiếp ở đây mà gom về một flow chung với IPN.
-        // Cách này giúp tránh lặp code giữa "return URL" và "webhook/IPN URL".
-        return processMomoCallback(request, "MOMO_RETURN");
+        return processMomoCallback(request);
     }
 
     @Override
@@ -656,270 +626,119 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
         }
     }
 
-    private WebhookProcessingResult processMomoCallback(MomoIpnRequest request, String logPrefix) {
-        // Chặn sớm payload không hợp lệ.
-        // orderId dùng để tìm payment transaction, signature dùng để xác thực request thật sự từ MoMo.
-        if (request == null || !StringUtils.hasText(request.orderId()) || !StringUtils.hasText(request.signature())) {
-            log.warn(
-                    "{}_INVALID_PAYLOAD orderId={} requestId={} reason=missing_orderId_or_signature",
-                    logPrefix,
-                    request == null ? "" : safeWebhookPart(request.orderId()),
-                    request == null ? "" : safeWebhookPart(request.requestId()));
-            return new WebhookProcessingResult(HttpStatus.BAD_REQUEST, Map.of(
-                    "success", false,
-                    "message", "Invalid webhook payload"));
+    @Override
+    @Transactional
+    public Map<String, String> handleVnpayIpn(Map<String, String> fields) {
+        if (!vnpayPaymentGateway.verifyNotification(fields)) {
+            return VnpayPaymentGateway.ack("97", "Invalid signature");
         }
-
-        // Verify chữ ký HMAC để đảm bảo callback không bị giả mạo hoặc bị sửa dữ liệu trên đường truyền.
-        if (!verifyMomoSignature(request)) {
-            log.warn(
-                    "{}_REJECTED_SIGNATURE orderId={} requestId={} resultCode={}",
-                    logPrefix,
-                    safeWebhookPart(request.orderId()),
-                    safeWebhookPart(request.requestId()),
-                    request.resultCode());
-            return new WebhookProcessingResult(HttpStatus.UNAUTHORIZED, Map.of(
-                    "success", false,
-                    "message", "Unauthorized"));
+        GatewayPaymentNotification notice;
+        try {
+            notice = vnpayPaymentGateway.decodeNotification(fields);
+        } catch (IllegalArgumentException | java.time.DateTimeException exception) {
+            return VnpayPaymentGateway.ack("99", "Invalid payment details");
         }
-
-        // Tìm transaction nội bộ dựa trên orderId MoMo trả về.
-        // Nếu không có thì chỉ ghi nhận và bỏ qua, tránh làm lỗi webhook phía MoMo.
-        PaymentTransaction transaction = paymentTransactionRepository.findByOrderInvoiceNumber(request.orderId())
-                .orElse(null);
-        if (transaction == null) {
-            log.info(
-                    "{}_TX_NOT_FOUND orderId={} requestId={} resultCode={} transId={}",
-                    logPrefix,
-                    safeWebhookPart(request.orderId()),
-                    safeWebhookPart(request.requestId()),
-                    request.resultCode(),
-                    request.transId());
-            return new WebhookProcessingResult(HttpStatus.NO_CONTENT, Map.of(
-                    "success", true,
-                    "ignored", true,
-                    "message", "Payment transaction not found"));
-        }
-
-        // Tạo khóa nhận diện sự kiện webhook để chống xử lý trùng.
-        // Thực tế nhà cung cấp thanh toán có thể gửi lại cùng một callback nhiều lần.
-        String webhookEventKey = buildWebhookEventKey(request);
-        if (isDuplicateWebhook(transaction, webhookEventKey)) {
-            log.info(
-                    "{}_DUPLICATE orderId={} requestId={} transactionId={} webhookEventKey={}",
-                    logPrefix,
-                    safeWebhookPart(request.orderId()),
-                    safeWebhookPart(request.requestId()),
-                    transaction.getId(),
-                    webhookEventKey);
-            return new WebhookProcessingResult(HttpStatus.NO_CONTENT, Map.of(
-                    "success", true,
-                    "ignored", true,
-                    "message", "Duplicate webhook ignored"));
-        }
-
-        // Nếu transaction đã hết hạn thì không được xác nhận thanh toán nữa.
-        // Tuy vậy vẫn lưu metadata webhook cuối cùng để dễ audit.
-        if (transaction.getStatus() == PaymentTransactionStatus.EXPIRED) {
-            log.info(
-                    "{}_TX_ALREADY_EXPIRED orderId={} requestId={} transactionId={}",
-                    logPrefix,
-                    safeWebhookPart(request.orderId()),
-                    safeWebhookPart(request.requestId()),
-                    transaction.getId());
-            markWebhookMeta(transaction, webhookEventKey);
-            paymentTransactionRepository.save(transaction);
-            return new WebhookProcessingResult(HttpStatus.NO_CONTENT, Map.of(
-                    "success", true,
-                    "ignored", true,
-                    "message", "Payment session already expired"));
-        }
-
-        // resultCode 0/9000 được xem là thanh toán thành công, chuyển sang flow xác nhận thành công.
-        if (isSuccessfulMomoResult(request)) {
-            log.info(
-                    "{}_SUCCESS_RESULT orderId={} requestId={} transactionId={} resultCode={} amount={}",
-                    logPrefix,
-                    safeWebhookPart(request.orderId()),
-                    safeWebhookPart(request.requestId()),
-                    transaction.getId(),
-                    request.resultCode(),
-                    request.amount());
-            return handlePaymentSucceeded(transaction, request, webhookEventKey, logPrefix);
-        }
-
-        // Callback thất bại nhưng transaction đã PAID từ trước:
-        // không rollback trạng thái, chỉ ghi nhận webhook vừa tới rồi bỏ qua.
-        if (transaction.getStatus() == PaymentTransactionStatus.PAID) {
-            log.info(
-                    "{}_ALREADY_PAID orderId={} requestId={} transactionId={}",
-                    logPrefix,
-                    safeWebhookPart(request.orderId()),
-                    safeWebhookPart(request.requestId()),
-                    transaction.getId());
-            markWebhookMeta(transaction, webhookEventKey);
-            paymentTransactionRepository.save(transaction);
-            return new WebhookProcessingResult(HttpStatus.NO_CONTENT, Map.of(
-                    "success", true,
-                    "ignored", true,
-                    "message", "Paid transaction already confirmed"));
-        }
-
-        // Các trường hợp còn lại được xem là thanh toán thất bại.
-        // Lưu failureReason để tiện điều tra và hiển thị nguyên nhân ở các bước sau.
-        transaction.setStatus(PaymentTransactionStatus.FAILED);
-        transaction.setFailureReason(buildMomoFailureReason(request));
-        log.warn(
-                "{}_MARK_FAILED orderId={} requestId={} transactionId={} resultCode={} failureReason={}",
-                logPrefix,
-                safeWebhookPart(request.orderId()),
-                safeWebhookPart(request.requestId()),
-                transaction.getId(),
-                request.resultCode(),
-                transaction.getFailureReason());
-        markWebhookMeta(transaction, webhookEventKey);
-        paymentTransactionRepository.save(transaction);
-        return new WebhookProcessingResult(HttpStatus.NO_CONTENT, Map.of(
-                "success", true,
-                "message", "Transaction marked as failed"));
+        return vnpayPaymentGateway.acknowledge(applyGatewayNotification(notice));
     }
 
-    private WebhookProcessingResult handlePaymentSucceeded(PaymentTransaction transaction,
-            MomoIpnRequest request,
-            String webhookEventKey,
-            String logPrefix) {
-        // Nếu transaction đã PAID từ lần xử lý trước,
-        // không confirm booking thêm lần nữa nhưng vẫn đẩy đồng bộ hậu xử lý nếu cần.
-        if (transaction.getStatus() == PaymentTransactionStatus.PAID) {
-            enqueueLoyaltySync(transaction, "webhook:alreadyPaid");
-            enqueuePaymentSettlement(transaction, "webhook:alreadyPaid");
-            markWebhookMeta(transaction, webhookEventKey);
-            paymentTransactionRepository.save(transaction);
-            return new WebhookProcessingResult(HttpStatus.NO_CONTENT, Map.of(
-                    "success", true,
-                    "ignored", true,
-                    "message", "Transaction already processed"));
+    @Override
+    @Transactional
+    public Outcome applyGatewayNotification(GatewayPaymentNotification notice) {
+        String reference = notice.orderReference();
+        UUID bookingId = paymentTransactionRepository.findBookingIdByOrderInvoiceNumber(reference).orElse(null);
+        if (bookingId == null) {
+            return Outcome.ORDER_NOT_FOUND;
         }
-        // Nếu giao dịch đang/đã refund thì cũng không nên xử lý như một lần thanh toán mới.
-        if (transaction.getStatus() == PaymentTransactionStatus.REFUND_PENDING
-                || transaction.getStatus() == PaymentTransactionStatus.REFUNDED) {
-            markWebhookMeta(transaction, webhookEventKey);
-            paymentTransactionRepository.save(transaction);
-            return new WebhookProcessingResult(HttpStatus.NO_CONTENT, Map.of(
-                    "success", true,
-                    "ignored", true,
-                    "message", "Transaction already processed"));
+        paymentTransactionRepository.lockCheckout(bookingId);
+        PaymentTransaction transaction = paymentTransactionRepository.findLockedByOrderInvoiceNumber(reference)
+                .orElse(null);
+        if (transaction == null || !notice.paymentMethod().equals(transaction.getPaymentMethod())) {
+            return Outcome.ORDER_NOT_FOUND;
         }
-
-        // Kiểm tra số tiền MoMo báo về có khớp với số tiền hệ thống đang chờ thu hay không.
-        // Đây là bước bảo vệ rất quan trọng để tránh xác nhận sai giao dịch.
-        BigDecimal webhookAmount = request.amount() == null ? null
-                : BigDecimal.valueOf(request.amount()).setScale(0, RoundingMode.HALF_UP);
-        if (webhookAmount == null || transaction.getAmount() == null
-                || transaction.getAmount().compareTo(webhookAmount) != 0) {
-            log.warn(
-                    "{}_AMOUNT_MISMATCH orderId={} requestId={} transactionId={} expectedAmount={} receivedAmount={}",
-                    logPrefix,
-                    safeWebhookPart(request.orderId()),
-                    safeWebhookPart(request.requestId()),
-                    transaction.getId(),
-                    transaction.getAmount(),
-                    webhookAmount);
+        if ((notice.paid() || notice.amount() != null)
+                && (notice.amount() == null || transaction.getAmount() == null
+                        || transaction.getAmount().compareTo(notice.amount()) != 0)) {
+            return Outcome.AMOUNT_MISMATCH;
+        }
+        PaymentTransactionStatus status = transaction.getStatus();
+        if (status == PaymentTransactionStatus.PAID || status == PaymentTransactionStatus.REFUND_PENDING
+                || status == PaymentTransactionStatus.REFUNDED || isDuplicateWebhook(transaction, notice.eventKey())) {
+            return Outcome.ALREADY_PROCESSED;
+        }
+        if (notice.paid()) {
+            recordGatewayPayment(transaction, notice.providerReference(), notice.paidAt(), notice.eventKey());
+        } else if (status == PaymentTransactionStatus.PENDING
+                || (status == PaymentTransactionStatus.EXPIRED && "VNPAY".equals(notice.paymentMethod()))) {
             transaction.setStatus(PaymentTransactionStatus.FAILED);
-            transaction.setFailureReason("AMOUNT_MISMATCH");
-            markWebhookMeta(transaction, webhookEventKey);
+            transaction.setFailureReason(notice.failureReason());
+            markWebhookMeta(transaction, notice.eventKey());
             paymentTransactionRepository.save(transaction);
-            return new WebhookProcessingResult(HttpStatus.NO_CONTENT, Map.of(
-                    "success", true,
-                    "ignored", true,
-                    "message", "Amount mismatch"));
+        } else {
+            return Outcome.ALREADY_PROCESSED;
         }
+        return Outcome.RECORDED;
+    }
 
-        // Dù MoMo báo thành công nhưng nếu phiên thanh toán đã quá hạn thì vẫn từ chối confirm.
-        // Điều này giúp đồng bộ với vòng đời giữ ghế/giữ booking của hệ thống.
-        if (transaction.getExpiresAt() != null && !transaction.getExpiresAt().isAfter(LocalDateTime.now())) {
-            log.info(
-                    "{}_EXPIRED_BEFORE_CONFIRM orderId={} requestId={} transactionId={} expiresAt={}",
-                    logPrefix,
-                    safeWebhookPart(request.orderId()),
-                    safeWebhookPart(request.requestId()),
-                    transaction.getId(),
-                    transaction.getExpiresAt());
-            transaction.setStatus(PaymentTransactionStatus.EXPIRED);
-            transaction.setExpiredAt(LocalDateTime.now());
-            markWebhookMeta(transaction, webhookEventKey);
-            paymentTransactionRepository.save(transaction);
-            return new WebhookProcessingResult(HttpStatus.NO_CONTENT, Map.of(
-                    "success", true,
-                    "ignored", true,
-                    "message", "Payment session expired"));
+    private void recordGatewayPayment(PaymentTransaction transaction, String providerRef,
+            LocalDateTime paidAt, String webhookEventKey) {
+        boolean duplicate = hasOtherCollectedPayment(transaction);
+        String confirmationError = null;
+        boolean paidAfterReservationExpiry = false;
+        if (!duplicate) {
+            try {
+                ensurePromotionUsageAvailable(transaction);
+            } catch (BusinessException exception) {
+                confirmationError = exception.getErrorCode().name();
+            }
+            if (paidAt != null && "VNPAY".equalsIgnoreCase(transaction.getPaymentMethod())) {
+                BookingGrpcClient.BookingPaymentContext bookingContext = bookingGrpcClient
+                        .getBookingPaymentContext(transaction.getBookingId());
+                paidAfterReservationExpiry = vnpayPaymentGateway.isPaymentAfterReservationExpiry(
+                        paidAt, bookingContext.reservedUntil());
+            }
         }
-        // Kiểm tra lại promotion trước khi chốt PAID để tránh trường hợp mã đã hết lượt dùng
-        // trong lúc người dùng đang đứng ở trang thanh toán.
-        ensurePromotionUsageAvailable(transaction);
-
-        // Đánh dấu giao dịch đã thanh toán thành công trong payment-service.
-        transaction.setStatus(PaymentTransactionStatus.PAID);
-        transaction.setPaidAt(parseTransactionDate(request));
-        transaction.setProviderRef(extractProviderRef(request));
-        transaction.setFailureReason(null);
+        boolean refundRequired = duplicate || paidAfterReservationExpiry;
+        String refundReason = duplicate
+                ? "DUPLICATE_BOOKING_PAYMENT"
+                : paidAfterReservationExpiry ? "PAYMENT_AFTER_RESERVATION_EXPIRY" : null;
+        transaction.setStatus(refundRequired
+                ? PaymentTransactionStatus.REFUND_PENDING
+                : PaymentTransactionStatus.PAID);
+        transaction.setPaidAt(paidAt);
+        transaction.setProviderRef(providerRef);
+        transaction.setFailureReason(refundReason);
+        if (refundRequired) {
+            transaction.setRefundAmount(normalizeAmount(transaction.getAmount()));
+            transaction.setRefundReason(refundReason);
+        }
         markWebhookMeta(transaction, webhookEventKey);
         paymentTransactionRepository.save(transaction);
-        log.info(
-                "{}_MARK_PAID orderId={} requestId={} transactionId={} bookingId={} amount={}",
-                logPrefix,
-                safeWebhookPart(request.orderId()),
-                safeWebhookPart(request.requestId()),
-                transaction.getId(),
-                transaction.getBookingId(),
-                transaction.getAmount());
-
-        try {
-            // Sau khi payment thành công, gọi sang booking-service để chốt booking sang trạng thái đã thanh toán.
-            bookingGrpcClient.confirmBookingPayment(
-                    transaction.getBookingId(),
-                    transaction.getAmount(),
-                    transaction.getPaymentMethod(),
-                    transaction.getProviderRef(),
-                    transaction.getOrderInvoiceNumber(),
-                    transaction.getLoyaltyPointsUsed(),
-                    transaction.getLoyaltyPointsEarned());
-        } catch (BusinessException ex) {
-            // Tiền đã ghi nhận thành công nhưng booking confirm bị lỗi:
-            // không rollback trạng thái PAID để tránh mất dấu thanh toán,
-            // thay vào đó lưu lỗi để hệ thống/backoffice xử lý tiếp.
-            log.warn(
-                    "{}_CONFIRM_BOOKING_FAILED orderId={} requestId={} transactionId={} bookingId={} errorCode={}",
-                    logPrefix,
-                    safeWebhookPart(request.orderId()),
-                    safeWebhookPart(request.requestId()),
-                    transaction.getId(),
-                    transaction.getBookingId(),
-                    ex.getErrorCode().name());
-            transaction.setFailureReason("BOOKING_CONFIRM_FAILED:" + ex.getErrorCode().name());
-            paymentTransactionRepository.save(transaction);
-            return new WebhookProcessingResult(HttpStatus.NO_CONTENT, Map.of(
-                    "success", true,
-                    "message", "Payment recorded but booking confirmation failed",
-                    "booking_error", ex.getErrorCode().name()));
+        // Giao dịch trùng hoặc thanh toán sau hạn không được dùng để xác nhận vé;
+        // ghi job hoàn tiền cùng transaction để callback ACK nhanh và không mất job
+        // nếu service dừng ngay sau khi ghi nhận khoản thanh toán.
+        if (refundRequired) {
+            vnpayRefundOutboxRepository.save(
+                    new VnpayRefundOutboxEntry(transaction, refundReason, Instant.now()));
+        } else {
+            enqueuePaymentSucceeded(transaction, confirmationError);
+            enqueuePaymentSettlement(transaction, "webhook");
         }
+    }
 
-        // Đẩy các tác vụ hậu xử lý theo kiểu outbox:
-        // đồng bộ loyalty và ghi nhận settlement mà không làm chậm callback chính.
-        enqueueLoyaltySync(transaction, "webhook");
-        enqueuePaymentSettlement(transaction, "webhook");
-
-        log.info(
-                "{}_CONFIRMED orderId={} requestId={} transactionId={} bookingId={} status={}",
-                logPrefix,
-                safeWebhookPart(request.orderId()),
-                safeWebhookPart(request.requestId()),
-                transaction.getId(),
-                transaction.getBookingId(),
-                transaction.getStatus());
+    private WebhookProcessingResult processMomoCallback(MomoIpnRequest request) {
+        if (request == null || !StringUtils.hasText(request.orderId()) || !StringUtils.hasText(request.signature())) {
+            return new WebhookProcessingResult(HttpStatus.BAD_REQUEST, Map.of(
+                    "success", false, "message", "Invalid webhook payload"));
+        }
+        if (!momoPaymentGateway.verifyNotification(request)) {
+            return new WebhookProcessingResult(HttpStatus.UNAUTHORIZED, Map.of(
+                    "success", false, "message", "Unauthorized"));
+        }
+        GatewayPaymentNotification notice = momoPaymentGateway.decodeNotification(request);
+        Outcome outcome = applyGatewayNotification(notice);
         return new WebhookProcessingResult(HttpStatus.NO_CONTENT, Map.of(
-                "success", true,
-                "message", "Payment confirmed"));
+                "success", true, "ignored", outcome != Outcome.RECORDED,
+                "paid", notice.paid() && outcome == Outcome.RECORDED, "message", outcome.name()));
     }
 
     private void ensureBookable(BookingGrpcClient.BookingPaymentContext bookingContext) {
@@ -1113,11 +932,11 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
         }
     }
 
-    private boolean isReusable(PaymentTransaction latest, BookingGrpcClient.BookingPaymentContext bookingContext) {
-        boolean momoPayment = latest.getPaymentMethod() != null
-                && latest.getPaymentMethod().toUpperCase(Locale.ROOT).startsWith("MOMO");
+    private boolean isReusable(PaymentTransaction latest, BookingGrpcClient.BookingPaymentContext bookingContext,
+            String paymentMethod) {
+        boolean sameGateway = paymentMethod.equalsIgnoreCase(latest.getPaymentMethod());
         if (latest.getStatus() == PaymentTransactionStatus.PENDING) {
-            return momoPayment
+            return sameGateway
                     && latest.getExpiresAt() != null
                     && latest.getExpiresAt().isAfter(LocalDateTime.now());
         }
@@ -1125,7 +944,7 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
             return true;
         }
         return latest.getStatus() == PaymentTransactionStatus.EXPIRED
-                && momoPayment
+                && sameGateway
                 && bookingContext.reservedUntil() != null
                 && bookingContext.reservedUntil().isAfter(LocalDateTime.now());
     }
@@ -1197,12 +1016,20 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
         transaction.setLoyaltyPointsEarned(calculateEarnedLoyaltyPoints(payableAmount, user));
     }
 
-    private void enqueueLoyaltySync(PaymentTransaction transaction, String source) {
-        if (transaction == null) {
-            return;
-        }
+    private boolean hasOtherCollectedPayment(PaymentTransaction transaction) {
+        return paymentTransactionRepository.existsByBookingIdAndIdNotAndStatusIn(
+                transaction.getBookingId(), transaction.getId(),
+                EnumSet.of(PaymentTransactionStatus.PAID, PaymentTransactionStatus.REFUND_PENDING));
+    }
 
-        paymentLoyaltyOutboxService.enqueueIfNeeded(transaction, source);
+    private void enqueuePaymentSucceeded(PaymentTransaction transaction, String confirmationError) {
+        var event = new PaymentSucceededEvent(
+                transaction.getId(), transaction.getBookingId(), transaction.getShowtimeId(),
+                normalizeAmount(transaction.getAmount()),
+                normalizeLongValue(transaction.getLoyaltyPointsUsed()),
+                normalizeLongValue(transaction.getLoyaltyPointsEarned()),
+                transaction.getPaidAt(), confirmationError);
+        paymentSucceededOutboxRepository.save(new PaymentSucceededOutboxEntry(event, Instant.now()));
     }
 
     private void enqueuePaymentSettlement(PaymentTransaction transaction, String source) {
@@ -1519,40 +1346,6 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
         return "PAY-" + bookingId.toString().replace("-", "") + "-" + System.currentTimeMillis();
     }
 
-    private String extractProviderRef(MomoIpnRequest request) {
-        if (request.transId() != null) {
-            return String.valueOf(request.transId());
-        }
-        return request.orderId();
-    }
-
-    private LocalDateTime parseTransactionDate(MomoIpnRequest request) {
-        if (request.responseTime() == null) {
-            return LocalDateTime.now();
-        }
-        try {
-            return LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(request.responseTime()),
-                    java.time.ZoneId.systemDefault());
-        } catch (Exception ex) {
-            return LocalDateTime.now();
-        }
-    }
-
-    private String buildWebhookEventKey(MomoIpnRequest request) {
-        String resultCode = safeWebhookPart(request.resultCode() == null ? null : String.valueOf(request.resultCode()));
-        String orderId = safeWebhookPart(request.orderId());
-        String requestId = safeWebhookPart(request.requestId());
-        String transId = safeWebhookPart(request.transId() == null ? null : String.valueOf(request.transId()));
-        return resultCode + "|" + orderId + "|" + requestId + "|" + transId;
-    }
-
-    private String safeWebhookPart(String rawValue) {
-        if (!StringUtils.hasText(rawValue)) {
-            return "";
-        }
-        return rawValue.trim();
-    }
-
     private boolean isDuplicateWebhook(PaymentTransaction transaction, String webhookEventKey) {
         return StringUtils.hasText(webhookEventKey)
                 && StringUtils.hasText(transaction.getWebhookEventKey())
@@ -1562,70 +1355,6 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
     private void markWebhookMeta(PaymentTransaction transaction, String webhookEventKey) {
         transaction.setWebhookEventKey(webhookEventKey);
         transaction.setLastWebhookAt(LocalDateTime.now());
-    }
-
-    private boolean verifyMomoSignature(MomoIpnRequest request) {
-        // Rebuild lại chuỗi dữ liệu đúng format MoMo yêu cầu rồi ký bằng secretKey nội bộ.
-        // Nếu chữ ký tính ra khác chữ ký request gửi lên thì request không đáng tin cậy.
-        String signed = buildMomoSignatureBase(request);
-        String expectedSignature = hmacSha256Hex(signed, momoGatewayProperties.getSecretKey());
-        return expectedSignature.equalsIgnoreCase(request.signature());
-    }
-
-    private boolean isSuccessfulMomoResult(MomoIpnRequest request) {
-        return request.resultCode() != null && (request.resultCode() == 0 || request.resultCode() == 9000);
-    }
-
-    private String buildMomoFailureReason(MomoIpnRequest request) {
-        if (request == null || request.resultCode() == null) {
-            return "MOMO_RESULT_UNKNOWN";
-        }
-        return "MOMO_RESULT_" + request.resultCode();
-    }
-
-    private String buildMomoSignatureBase(MomoIpnRequest request) {
-        // Thứ tự field phải khớp tuyệt đối với spec của MoMo.
-        // Chỉ cần sai tên field, sai thứ tự hoặc sai giá trị trim là verify signature sẽ fail.
-        StringBuilder signed = new StringBuilder();
-        appendMomoSignaturePart(signed, "accessKey", momoGatewayProperties.getAccessKey());
-        appendMomoSignaturePart(signed, "amount", request.amount() == null ? "" : String.valueOf(request.amount()));
-        appendMomoSignaturePart(signed, "extraData", safeWebhookPart(request.extraData()));
-        appendMomoSignaturePart(signed, "message", safeWebhookPart(request.message()));
-        appendMomoSignaturePart(signed, "orderId", safeWebhookPart(request.orderId()));
-        appendMomoSignaturePart(signed, "orderInfo", safeWebhookPart(request.orderInfo()));
-        appendMomoSignaturePart(signed, "orderType", safeWebhookPart(request.orderType()));
-        appendMomoSignaturePart(signed, "partnerCode", safeWebhookPart(request.partnerCode()));
-        appendMomoSignaturePart(signed, "payType", safeWebhookPart(request.payType()));
-        appendMomoSignaturePart(signed, "requestId", safeWebhookPart(request.requestId()));
-        appendMomoSignaturePart(signed, "responseTime",
-                request.responseTime() == null ? "" : String.valueOf(request.responseTime()));
-        appendMomoSignaturePart(signed, "resultCode",
-                request.resultCode() == null ? "" : String.valueOf(request.resultCode()));
-        appendMomoSignaturePart(signed, "transId", request.transId() == null ? "" : String.valueOf(request.transId()));
-        return signed.toString();
-    }
-
-    private void appendMomoSignaturePart(StringBuilder signed, String key, String value) {
-        if (signed.length() > 0) {
-            signed.append('&');
-        }
-        signed.append(key).append('=').append(value == null ? "" : value);
-    }
-
-    private String hmacSha256Hex(String value, String secretKey) {
-        try {
-            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
-            mac.init(new javax.crypto.spec.SecretKeySpec(secretKey.getBytes(java.nio.charset.StandardCharsets.UTF_8),
-                    "HmacSHA256"));
-            byte[] digest = mac.doFinal(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder(digest.length * 2);
-            for (byte b : digest) {
-                hex.append(String.format("%02x", b));
-            }
-            return hex.toString();
-        } catch (Exception ex) {
-            throw new BusinessException(ErrorCode.INTERNAL_ERROR);
-        }
     }
 
     private String normalizePromotionCode(String code) {
@@ -1880,11 +1609,22 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
     private List<FilmRevenueItemResponse> applyFilmRevenuePageRequest(
             List<FilmRevenueItemResponse> items,
             PageRequest<FilmRevenueField> request) {
+        List<FilmRevenueItemResponse> filtered = filterFilmRevenueItems(items, request);
+        filtered.sort(buildFilmRevenueComparator(request == null ? null : request.getSortBy()));
+        return filtered;
+    }
+
+    private List<FilmRevenueItemResponse> filterFilmRevenueItems(
+            List<FilmRevenueItemResponse> items,
+            PageRequest<FilmRevenueField> request) {
         if (items == null || items.isEmpty()) {
             return List.of();
         }
 
         List<FilmRevenueItemResponse> filtered = new ArrayList<>(items);
+        if (request == null) {
+            return filtered;
+        }
         String keyword = request.getNormalizedKeyword();
         if (keyword != null) {
             filtered = filtered.stream()
@@ -1901,7 +1641,6 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
             filtered = new ArrayList<>(filtered);
         }
 
-        filtered.sort(buildFilmRevenueComparator(request.getSortBy()));
         return filtered;
     }
 

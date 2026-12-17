@@ -27,6 +27,11 @@ public class LoyaltyPointsSyncService {
     public void apply(LoyaltyPointsSyncEvent event) {
         validateEvent(event);
         if (userLoyaltyLedgerRepository.existsByPaymentTransactionId(event.paymentTransactionId())) {
+            return;
+        }
+        User user = userRepository.findLockedByIdAndIsDeletedFalse(event.userId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.USER_NOT_FOUND));
+        if (userLoyaltyLedgerRepository.existsByPaymentTransactionId(event.paymentTransactionId())) {
             log.info(
                     "LOYALTY_SYNC_DUPLICATE_SKIP transactionId={} bookingId={} userId={} source={}",
                     event.paymentTransactionId(),
@@ -36,8 +41,6 @@ public class LoyaltyPointsSyncService {
             return;
         }
 
-        User user = userRepository.findByIdAndIsDeletedFalse(event.userId())
-                .orElseThrow(() -> new BusinessException(ErrorCode.USER_NOT_FOUND));
         long currentPoints = user.getLoyaltyPoints() == null ? 0L : user.getLoyaltyPoints();
         long usedPoints = normalize(event.loyaltyPointsUsed());
         long earnedPoints = normalize(event.loyaltyPointsEarned());

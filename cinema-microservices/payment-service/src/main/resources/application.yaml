@@ -1,4 +1,13 @@
 spring:
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:19092}
+    producer:
+      acks: all
+      properties:
+        "[enable.idempotence]": true
+        "[max.block.ms]": 5000
+        "[request.timeout.ms]": 5000
+        "[delivery.timeout.ms]": 8000
   config:
     import: optional:file:src/main/resources/.env[.properties]
   application:
@@ -21,15 +30,15 @@ spring:
     server:
       port: ${GRPC_SERVER_PORT:9198}
     client:
-      channels:
+      channel:
         user:
-          address: "${USER_GRPC_HOST:localhost}:${USER_GRPC_PORT:9191}"
+          target: "static://${USER_GRPC_HOST:localhost}:${USER_GRPC_PORT:9191}"
         booking:
-          address: "${BOOKING_GRPC_HOST:localhost}:${BOOKING_GRPC_PORT:9195}"
+          target: "static://${BOOKING_GRPC_HOST:localhost}:${BOOKING_GRPC_PORT:9195}"
         cinema:
-          address: "${CINEMA_GRPC_HOST:localhost}:${CINEMA_GRPC_PORT:9196}"
+          target: "static://${CINEMA_GRPC_HOST:localhost}:${CINEMA_GRPC_PORT:9196}"
         film:
-          address: "${FILM_GRPC_HOST:localhost}:${FILM_GRPC_PORT:9192}"
+          target: "static://${FILM_GRPC_HOST:localhost}:${FILM_GRPC_PORT:9192}"
   rabbitmq:
     host: ${SPRING_RABBITMQ_HOST:localhost}
     port: ${SPRING_RABBITMQ_PORT:5672}
@@ -57,6 +66,13 @@ momo:
   ipn-url: ${MOMO_IPN_URL:http://localhost:8098/api/payments/webhooks/momo}
   request-type: ${MOMO_REQUEST_TYPE:captureWallet}
   lang: ${MOMO_LANG:vi}
+
+vnpay:
+  pay-url: ${VNPAY_PAY_URL:https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}
+  query-url: ${VNPAY_QUERY_URL}
+  tmn-code: ${VNPAY_TMN_CODE:}
+  hash-secret: ${VNPAY_HASH_SECRET:}
+  return-url: ${VNPAY_RETURN_URL:http://localhost:5173/booking/result}
 
 payment:
   expiration-scheduler-delay-ms: ${PAYMENT_EXPIRATION_SCHEDULER_DELAY_MS:60000}

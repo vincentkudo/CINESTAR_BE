@@ -10,6 +10,8 @@ import java.util.UUID;
 public class CreatePaymentSessionRequest {
     private UUID bookingId;
 
+    private UUID idempotencyKey;
+
     private UUID promotionId;
 
     @PositiveOrZero(message = "Loyalty points used must not be negative")

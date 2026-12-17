@@ -13,7 +13,6 @@ public enum BookingRevenueField {
     CINEMA_ID("cinemaId", UUID.class),
     CINEMA_NAME("cinemaName", String.class),
     TOTAL_BOOKINGS("totalBookings", Long.class),
-    PENDING_COUNT("pendingCount", Long.class),
     RESERVED_COUNT("reservedCount", Long.class),
     CONFIRMED_COUNT("confirmedCount", Long.class),
     EXPIRED_COUNT("expiredCount", Long.class),

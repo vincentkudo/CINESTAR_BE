@@ -140,7 +140,7 @@ public class UserController extends BaseController {
         return ok(SuccessMessage.USER_FETCHED, userResponse);
     }
 
-    @PostMapping("/staffs/search")
+    @RequestMapping(path = "/staffs/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<PageResponse<UserResponse>>> getAllStaff(
             @Valid @RequestBody PageRequest<?> pageRequest,
             HttpServletRequest request) {
@@ -148,7 +148,7 @@ public class UserController extends BaseController {
         return ok(SuccessMessage.USERS_SEARCHED, staffList);
     }
 
-    @PostMapping("/customers/search")
+    @RequestMapping(path = "/customers/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<PageResponse<UserResponse>>> getAllCustomer(
             @Valid @RequestBody PageRequest<?> pageRequest,
             HttpServletRequest request) {
@@ -162,7 +162,7 @@ public class UserController extends BaseController {
         return ok(SuccessMessage.USER_FETCHED, customerInfo);
     }
 
-    @PostMapping("/managers/search")
+    @RequestMapping(path = "/managers/search", method = RequestMethod.QUERY)
     public ResponseEntity<APIResponse<PageResponse<UserResponse>>> getAllManager(
             @Valid @RequestBody PageRequest<?> pageRequest,
             HttpServletRequest request) {

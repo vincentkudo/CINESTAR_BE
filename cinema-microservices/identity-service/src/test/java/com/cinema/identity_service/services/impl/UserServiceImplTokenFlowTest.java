@@ -50,6 +50,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.longThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -229,7 +230,7 @@ class UserServiceImplTokenFlowTest {
         inOrder.verify(valueOperations).set(
                 argThat(key -> key.startsWith("identity:token:refresh:")),
                 eq(userId.toString()),
-                argThat(ttl -> ttl > 0L && ttl <= refreshRemaining),
+                longThat(ttl -> ttl > 0L && ttl <= refreshRemaining),
                 eq(TimeUnit.MILLISECONDS)
         );
     }
@@ -357,9 +358,13 @@ class UserServiceImplTokenFlowTest {
         request.setCookies(new Cookie("verifyToken", verifyToken));
         MockHttpServletResponse response = new MockHttpServletResponse();
 
+        String attemptsKey = "identity:otp:attempts:" + verifyToken;
+
         when(valueOperations.get(otpKey)).thenReturn(otpData);
         when(valueOperations.get(subjectKey)).thenReturn(verifyToken);
+        when(valueOperations.increment(attemptsKey)).thenReturn(1L);
         when(otpEncoder.matches("123456", "hashed-otp")).thenReturn(true);
+        when(redisTemplate.delete(otpKey)).thenReturn(true);
         when(userMapper.toUser(registerCustomerRequest)).thenReturn(userToSave);
         when(userRepository.save(userToSave)).thenReturn(userToSave);
 
@@ -368,8 +373,74 @@ class UserServiceImplTokenFlowTest {
         assertThat(action.getMessage()).isNotBlank();
         verify(redisTemplate).delete(otpKey);
         verify(redisTemplate).delete(subjectKey);
+        verify(redisTemplate).delete(attemptsKey);
         List<String> setCookies = response.getHeaders(HttpHeaders.SET_COOKIE);
         assertThat(setCookies).anyMatch(v -> v.contains("verifyToken=") && v.contains("Max-Age=0"));
+    }
+
+    @Test
+    void verifyOtp_attemptsOverLimit_shouldRejectWithoutCheckingOtp() {
+        String verifyToken = "verify-token-limit";
+        String otpKey = "identity:otp:" + verifyToken;
+        String subjectKey = "identity:otp:subject:test@example.com";
+        String attemptsKey = "identity:otp:attempts:" + verifyToken;
+
+        OtpData otpData = OtpData.builder()
+                .verifyToken(verifyToken)
+                .subject("test@example.com")
+                .otpHash("hashed-otp")
+                .purpose(OtpData.OtpPurpose.REGISTER)
+                .expiredAt(LocalDateTime.now().plusMinutes(5))
+                .build();
+
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setCookies(new Cookie("verifyToken", verifyToken));
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        when(valueOperations.get(otpKey)).thenReturn(otpData);
+        when(valueOperations.get(subjectKey)).thenReturn(verifyToken);
+        // 4th attempt: INCR already returned 1, 2, 3 to earlier (possibly concurrent) requests.
+        when(valueOperations.increment(attemptsKey)).thenReturn(4L);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.verifyOTP(new VerifyRequest("123456", null), request, response));
+
+        assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.OTP_VERIFY_LIMIT);
+        verify(otpEncoder, never()).matches(anyString(), anyString());
+        verify(redisTemplate, never()).delete(otpKey);
+    }
+
+    @Test
+    void verifyOtp_correctOtpAlreadyConsumedByConcurrentRequest_shouldNotRegisterTwice() {
+        String verifyToken = "verify-token-race";
+        String otpKey = "identity:otp:" + verifyToken;
+        String subjectKey = "identity:otp:subject:test@example.com";
+        String attemptsKey = "identity:otp:attempts:" + verifyToken;
+
+        OtpData otpData = OtpData.builder()
+                .verifyToken(verifyToken)
+                .subject("test@example.com")
+                .otpHash("hashed-otp")
+                .purpose(OtpData.OtpPurpose.REGISTER)
+                .expiredAt(LocalDateTime.now().plusMinutes(5))
+                .build();
+
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setCookies(new Cookie("verifyToken", verifyToken));
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        when(valueOperations.get(otpKey)).thenReturn(otpData);
+        when(valueOperations.get(subjectKey)).thenReturn(verifyToken);
+        when(valueOperations.increment(attemptsKey)).thenReturn(2L);
+        when(otpEncoder.matches("123456", "hashed-otp")).thenReturn(true);
+        // The other request deleted the OTP key first, so this DEL removes nothing.
+        when(redisTemplate.delete(otpKey)).thenReturn(false);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.verifyOTP(new VerifyRequest("123456", null), request, response));
+
+        assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.OTP_INVALID);
+        verify(userRepository, never()).save(any());
     }
 
     @Test

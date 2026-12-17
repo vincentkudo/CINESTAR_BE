@@ -14,6 +14,22 @@
 - Nếu bạn là AI agent: ưu tiên đọc phần "Sổ tay tác nghiệp AI" ở cuối trước khi sửa code.
 - Nếu bạn sửa liên service: luôn kiểm tra mục gRPC Contracts + Compose/Envoy.
 
+## Thiết kế tìm kiếm phim
+
+- [Tìm kiếm danh mục phim bằng Elasticsearch](ADR-FILM-SEARCH.md) mô tả luồng đọc, đồng bộ từ PostgreSQL, phân trang, phạm vi suất chiếu và cách chuyển lưu lượng.
+- `film-service` bật đồng bộ bằng `FILM_SEARCH_ENABLED=true`. Đặt `FILM_SEARCH_READ_ENABLED=false` để chỉ backfill và đồng bộ trong lúc kiểm tra, hoặc để quay về PostgreSQL khi cần. Biến `FILM_SEARCH_CURSOR_KEY` nhận khóa ngẫu nhiên Base64 từ 32 byte trở lên. Giữ cùng khóa giữa các bản sao của service.
+- Kafka dùng topic `cinestar.film.search`, được khai báo qua Kafka Admin của service. Outbox PostgreSQL giữ revision theo phim, bao gồm ảnh và thay đổi liên kết thể loại, diễn viên. Frontend tải lại trang đầu khi cursor của phiên tìm kiếm đã hết hạn.
+- Khi nâng index, cấu hình `FILM_SEARCH_INDEX` với tên version mới và dùng một thế hệ worker tại một thời điểm. Sau khi backfill và xử lý hết backlog ban đầu, worker chuyển alias đọc. Cần lưu bền dữ liệu Elasticsearch và Kafka khi đưa vào Production.
+- `FILM_SERVICE_IMAGE_TAG` cho phép cập nhật riêng image `film-service`. Mặc định service dùng cùng `IMAGE_TAG` với stack hiện có. Cấu hình `FILM_SEARCH_URL` trỏ vào Elasticsearch nội bộ và cấp API key phù hợp cho việc tạo index, quản lý alias, lập chỉ mục và đọc.
+- Bản local ngày 2026-12-06 dùng PostgreSQL 16, Kafka 4.1.2 và Elasticsearch 8.19.26. Backfill từ `Database/film_db.dump` xử lý 468 bản ghi, gồm 60 phim chưa bị xóa và 408 phim đã xóa mềm. Đã kiểm tra tìm tiếng Việt, phân trang hai chiều, tạo/sửa poster/xóa một phim test và fallback PostgreSQL khi Elasticsearch dừng. Bộ đếm quét bảng `films` giữ nguyên qua 10 yêu cầu tìm bằng Elasticsearch. Các truy vấn ngoài tập bộ lọc hiện được hỗ trợ như lọc diễn viên và thể loại tiếp tục qua PostgreSQL.
+
+## Changelog ngắn (2026-12-05 - cổng Compose trên localhost)
+
+- `compose.loopback.yaml` bổ sung cấu hình chạy cùng `compose.prod.yaml`. RabbitMQ của CinemaStar dùng cổng `127.0.0.1:25673` cho AMQP, `127.0.0.1:25674` cho giao diện quản trị và tên container do Compose sinh. Các service kết nối qua `rabbitmq:5672`, nên có thể chạy song song với RabbitMQ dùng cổng `5672` và `15672` trên host.
+- Envoy nhận HTTPS qua `127.0.0.1:8443`. PostgreSQL, Redis và Kafka giao tiếp qua network Compose.
+- Cấu hình loopback đặt `pull_policy: never` cho 12 backend, vì cấu hình production luôn yêu cầu pull. Workspace local dùng `IMAGE_REPO=cinemastar` và `IMAGE_TAG=local`. Các image hạ tầng dùng chính sách pull của Compose.
+- Đã xác minh cấu hình gộp mở đúng ba cổng loopback và Compose tạo đủ 12 container backend từ image local. Volume PostgreSQL có sẵn chỉ chứa một phần database hiện hành, nên một số service thoát khi kết nối. Dùng volume mới hoặc chuẩn bị bản sao dữ liệu trước khi chạy lại đầy đủ.
+
 ## Changelog ngắn (2026-07-10 - identity-service metaspace)
 
 - `payment-service` đã thêm validate riêng cho `loyaltyPointsUsed` khi tạo/preview payment session: nếu số điểm không phải bội số của `1000` thì trả `LOYALTY_POINTS_UNIT_INVALID` với message user-facing `Số điểm phải là bội số của 1000`.
@@ -953,8 +969,8 @@ Nhận job gửi mail bất đồng bộ từ **RabbitMQ** để giảm tải re
 
 | Method | Endpoint | Auth | Mô tả |
 |---|---|---|---|
-| `POST` | `/api/films/search` | ❌ Public | Tìm kiếm danh mục phim kết hợp Cursor Pagination + Filters. |
-| `POST` | `/api/films/customer/search` | ✅ CUSTOMER / STAFF / MANAGER / ADMIN | Tìm phim theo scope: customer xem phim active chung, staff/manager xem phim active trong cinema được gán, admin xem active film toàn hệ thống. |
+| `QUERY` | `/api/films/search` | ❌ Public | Tìm kiếm danh mục phim kết hợp Cursor Pagination + Filters. |
+| `QUERY` | `/api/films/customer/search` | ✅ CUSTOMER / STAFF / MANAGER / ADMIN | Tìm phim theo scope: customer xem phim active chung, staff/manager xem phim active trong cinema được gán, admin xem active film toàn hệ thống. |
 | `GET` | `/api/films/{id}` | ❌ Public | Lấy nguyên mẫu thông tin phim chi tiết (có đánh Cache Redis). |
 | `POST` | `/api/films` | ✅ ADMIN | Đăng tải thông tin Phim mới. |
 | `PUT` | `/api/films/{id}` | ✅ ADMIN | Chỉnh sửa cập nhật nội dung Phim. |
@@ -964,7 +980,7 @@ Nhận job gửi mail bất đồng bộ từ **RabbitMQ** để giảm tải re
 
 | Method | Endpoint | Auth | Mô tả |
 |---|---|---|---|
-| `POST` | `/api/showtimes/search` | ❌ Public | Lấy danh sách suất chiếu theo `PageRequest`, trả full thông tin `film`, `hall` (kèm `cinemaName`), `pricingPolicy` và thêm `totalSeatCapacity`, `occupiedSeats`, `availableSeats` để FE render trạng thái chỗ trống. |
+| `QUERY` | `/api/showtimes/search` | ❌ Public | Lấy danh sách suất chiếu theo `PageRequest`, trả full thông tin `film`, `hall` (kèm `cinemaName`), `pricingPolicy` và thêm `totalSeatCapacity`, `occupiedSeats`, `availableSeats` để FE render trạng thái chỗ trống. |
 | `POST` | `/api/showtimes` | ✅ MGMT | Tạo lịch chiếu hàng loạt theo khung giờ và gắn `pricingPolicyId` cho toàn bộ batch. |
 | `PUT` | `/api/showtimes/{id}` | ✅ MGMT | Cập nhật chi tiết một showtime gồm thời gian, trạng thái và `pricingPolicyId`. |
 | `PATCH` | `/api/showtimes/{id}` | ✅ MGMT | Tinh chỉnh nhanh trạng thái showtime. |
@@ -989,7 +1005,7 @@ Nhận job gửi mail bất đồng bộ từ **RabbitMQ** để giảm tải re
 | `POST` | `/api/payments/sessions` | ✅ Authenticated | Tạo phiên thanh toán cho booking hiện tại (`CUSTOMER` theo ownership, `STAFF`/`MANAGER` theo cinema scope, `ADMIN` bypass). |
 | `GET` | `/api/payments/sessions/{bookingId}` | ✅ Authenticated | Lấy phiên thanh toán mới nhất theo booking (scope theo user). |
 | `POST` | `/api/payments/sessions/{bookingId}/refund` | ✅ Authenticated | Tạo yêu cầu hoàn tiền nội bộ (trạng thái `REFUND_PENDING`). |
-| `POST` | `/api/payments/revenues/cinemas/search` | ✅ ADMIN/MGMT | Báo cáo doanh thu payment theo rạp, cho phép lọc `cinemaIds`, `filmIds`. |
+| `QUERY` | `/api/payments/revenues/cinemas/search` | ✅ ADMIN/MGMT | Báo cáo doanh thu payment theo rạp, cho phép lọc `cinemaIds`, `filmIds`. |
 | `POST` | `/api/payments/revenues/cinemas/export` | ✅ ADMIN/MGMT | Xuất Excel báo cáo doanh thu payment theo rạp, hỗ trợ `selectedIds` theo `cinemaId`. |
 | `POST` | `/api/payments/promotions/preview` | ✅ Authenticated | Ước tính giảm giá từ promo code trước checkout. |
 | `POST` | `/api/payments/webhooks/momo` | ❌ Public | Nhận webhook từ MoMo, verify chữ ký IPN, idempotent theo event key. |
@@ -1003,7 +1019,7 @@ Nhận job gửi mail bất đồng bộ từ **RabbitMQ** để giảm tải re
 |---|---|---|---|
 | `POST` | `/api/halls` | ✅ MGMT | Tạo hall mới với `layoutJson` (JSON sơ đồ ghế để FE render). |
 | `GET` | `/api/halls/{id}` | ❌ Public | Lấy chi tiết hall và trả `layoutJson` đầy đủ. |
-| `POST` | `/api/halls/search` | ❌ Public | Tìm hall bằng `PageRequest/PageResponse`. |
+| `QUERY` | `/api/halls/search` | ❌ Public | Tìm hall bằng `PageRequest/PageResponse`. |
 | `PATCH` | `/api/halls/{id}/layout` | ✅ MGMT | Cập nhật toàn bộ `layoutJson` của hall. |
 
 ### 7. Cinema Service (`/api/cinemas`)
@@ -1012,7 +1028,7 @@ Nhận job gửi mail bất đồng bộ từ **RabbitMQ** để giảm tải re
 |---|---|---|---|
 | `POST` | `/api/cinemas` | ✅ ADMIN | Tạo cinema mới. |
 | `GET` | `/api/cinemas/{id}` | ❌ Public | Lấy chi tiết một cinema theo id. |
-| `POST` | `/api/cinemas/search` | ❌ Public | Tìm kiếm cinema bằng `PageRequest/PageResponse`. |
+| `QUERY` | `/api/cinemas/search` | ❌ Public | Tìm kiếm cinema bằng `PageRequest/PageResponse`. |
 | `PUT` | `/api/cinemas/{id}` | ✅ ADMIN | Cập nhật thông tin cinema (địa chỉ, tọa độ, giờ hoạt động, manager). |
 | `PATCH` | `/api/cinemas/{id}` | ✅ ADMIN | Cập nhật nhanh trạng thái cinema. |
 | `DELETE` | `/api/cinemas/{id}` | ✅ ADMIN | Xóa mềm cinema và ngắt active staff mapping liên quan. |
@@ -2471,3 +2487,50 @@ Cập nhật kỹ thuật gần nhất: 03/07/2026.
 - Added a one-time backfill script at `scripts/repair_user_lifetime_paid_amount.sql` so existing `users.lifetime_paid_amount` rows can be recomputed from `user_rank_settlement_ledger` after deploy.
 - Reason: payment -> user settlement already applies successfully, so when UI still shows `0` we need a direct trace from DB state to outbound API payload before assuming the write path is broken.
 - Files chạm: `user-service/src/main/java/com/cinema/user_service/services/impl/UserServiceImpl.java`, `user-service/src/main/java/com/cinema/user_service/grpc/UserInternalGrpcService.java`.
+
+## Booking events qua Kafka (2026-12-04)
+
+- `docker compose -f compose.prod.yaml up -d` khởi chạy broker, bật ba consumer và chuyển các sự kiện tích điểm mới sang Kafka. Dùng cùng một `IMAGE_TAG` đã chứa các thay đổi cho booking, payment, user và email service. RabbitMQ vẫn xử lý các bản ghi loyalty cũ, và ledger dùng chung ID giao dịch để chống cộng điểm hai lần.
+- Payment ghi `PAID` và `payment_succeeded_outbox` trong cùng transaction. `booking-payment-confirmation` đọc `payment.succeeded.v1`, xác nhận ghế còn giữ hợp lệ, rồi ghi `CONFIRMED` và `booking_confirmation_outbox` trong cùng transaction của Booking. `confirmed_payment_transaction_id` giúp nhận ra bản tin được giao lại. `ticket_confirmation_failure` lưu lý do khi đã thu tiền nhưng chưa thể cấp vé để phục vụ đối soát. RPC lấy thông tin checkout vẫn hoạt động như trước.
+- Hai publisher lấy từng bản ghi bằng `FOR UPDATE SKIP LOCKED`, chờ ACK của Kafka và lưu lần thử tiếp theo vào DB. Có một lần gửi đầu và ba lần retry sau 5, 10, 20 giây. Sau bốn lần lỗi, bản ghi ở trạng thái `FAILED`. Khi xử lý xong nguyên nhân, vận hành có thể đặt lại bản ghi chọn lọc về `PENDING`, `attempts=0`, `next_attempt_at=now()`, giữ nguyên ID và payload.
+- Topic nghiệp vụ `booking.events.v1` có ba group `ticket-email`, `loyalty` và `booking-analytics`. Các listener thử lại ba lần trước khi chuyển record sang `booking.events.v1.dlt`. Bảng `booking_confirmation_stat` là dữ liệu thống kê tăng dần sau khi bật Kafka. Có thể tổng hợp theo rạp và suất chiếu bằng `SELECT cinema_id, showtime_id, count(*), sum(paid_amount) FROM booking_confirmation_stat GROUP BY cinema_id, showtime_id`. Báo cáo hiện có vẫn dùng nguồn trước đây.
+- Checkout gửi `idempotencyKey` dưới dạng UUID trong JSON. Payment giữ khóa transaction theo booking, dùng một mã MoMo ổn định cho cùng booking và key, và kiểm tra tùy chọn checkout trước khi tái sử dụng. Vai trò và quyền truy cập booking vẫn được kiểm tra.
+- `idempotencyKey` có phạm vi một lần thử checkout. Hai lần thử với hai key khác nhau có thể tạo hai đơn MoMo. Nếu nhà cung cấp báo thu tiền cho cả hai đơn, cần đối soát riêng theo `bookingId` và mã giao dịch nhà cung cấp.
+- Email và thống kê dùng entity và Spring Data JPA, với khóa chính theo booking ID. Consumer mail ghi và flush bản ghi trước khi gọi SMTP. Nếu SMTP đã nhận mail rồi tiến trình dừng trước khi DB commit, vẫn có khả năng gửi lại trong cửa sổ lỗi đó.
+- `BookingResult.jsx` đọc Payment và Booking độc lập. Khi Payment đã `PAID`, trang báo đã thanh toán ngay và tiếp tục đợi vé. Mã vé chỉ xuất hiện khi `CONFIRMED`. Nếu ghế hết hạn hoặc Booking ghi lý do từ chối, màn hình báo cần hỗ trợ đối soát.
+- Kafka dùng `127.0.0.1:19092` trên máy host và `kafka:29092` giữa các container. Thêm `-f compose.local.yaml` nếu muốn dùng Envoy local. Đã rà tĩnh các thay đổi cho luồng `PaymentSucceeded`. Phần chạy build, test và thử trên remote do người dùng thực hiện.
+
+## HTTP QUERY cho API tìm kiếm (2026-12-04)
+
+- 33 route `/search` dùng HTTP `QUERY` với JSON body. React dùng `buildQuery` trong `src/api/config/transport.js`. Chatbot gửi `QUERY` cho các mục search trong API catalog. Cập nhật cả backend, gateway, frontend và chatbot cùng đợt vì các route search đã đổi method.
+- `pom.xml` nâng Spring Boot lên 4.2.0 để dùng `RequestMethod.QUERY`. Các module dùng starter gRPC client/server do Spring Boot quản lý, và cấu hình kênh dùng `spring.grpc.client.channel.<name>.target`. Các module RabbitMQ tiếp tục dùng AMQP 0-9-1 qua `spring-boot-starter-rabbitmq`.
+- `envoy.prod.yaml` và `envoy.local.yaml` bật chấp nhận method mới ở bộ phân tích HTTP/1 và thêm `QUERY` vào CORS. `InternalAuthController` và `WebSecurityConfig` cho phép Envoy chuyển tiếp yêu cầu xác thực có method `QUERY`, với các kiểm tra quyền hiện có.
+- `mvn -DskipTests compile` thành công cho cả 14 module. Đã đối chiếu 33 mapping, phân tích cú pháp 31 file Python và đọc lại hai file cấu hình Envoy. ESLint ở `transport.js` còn hai lỗi `no-unused-vars` đã có từ trước. Chưa chạy test hoặc gửi request qua Envoy đang chạy.
+
+## Thử cache danh mục phim bằng HTTP QUERY tại Envoy (2026-12-04)
+
+- `envoy/film-query-cache.lua` chỉ chạy trên `QUERY /api/films/customer/search`, sau `ext_authz`. Cache chỉ dùng cho tài khoản `CUSTOMER`, vì kết quả cho nhân viên và quản lý có thể khác theo quyền rạp. `envoy.prod.yaml`, `envoy.local.yaml` chọn script riêng cho route này và `compose.prod.yaml` mount script vào Envoy.
+- Khóa cache dùng URL, JSON body nguyên văn và các header biểu diễn phù hợp. Cache nằm trong RAM từng worker, giữ tối đa 32 kết quả trong 20 giây, với giới hạn 8 KiB cho body yêu cầu và 128 KiB cho body phản hồi được lưu. Kết quả vừa được lưu có `x-film-query-cache: MISS`; kết quả trả từ cache có `x-film-query-cache: HIT`. Đổi nội dung JSON sẽ tra khóa khác.
+- Bộ lọc chỉ lưu phản hồi `200` JSON không mang chính sách cache/variation từ upstream. Request yêu cầu revalidation hoặc dùng điều kiện HTTP sẽ tiếp tục sang backend. Cache tự mất khi Envoy restart và danh mục có thể trễ tối đa 20 giây sau khi dữ liệu đổi.
+- Envoy 1.31.2 đã xác thực cả cấu hình local và prod. Phép thử cô lập với backend giả lập xác nhận `MISS` rồi `HIT` với cùng body, `MISS` với body khác hoặc sau TTL 20 giây, từ chối request chưa xác thực, và bỏ qua cache cho nhân viên, quản lý, route khác, request `Cache-Control: no-cache` và response `Cache-Control: no-store`. Chưa triển khai trên remote.
+
+## Danh mục phim cho khách chưa đăng nhập (2026-12-06)
+
+- `QUERY /api/films/customer/search` nhận truy vấn khách qua Envoy cho đúng phương thức và đường dẫn. Envoy bỏ header nhận diện người dùng ở nhánh khách. Nhánh có thông tin đăng nhập giữ xác thực và phạm vi rạp hiện có.
+- `FilmServiceImpl` giới hạn kết quả khách ở phim đang chiếu và sắp chiếu. Bộ lọc ngày chiếu, thể loại, diễn viên, đạo diễn và khoảng ngày phát hành vẫn được áp dụng.
+- Đã kiểm tra cú pháp cấu hình Envoy local và production. Cần cập nhật đồng thời cấu hình gateway và image film-service trên VPS trước khi danh mục công khai hoạt động.
+- Envoy cho phép khách dùng QUERY tại ba đường dẫn tìm diễn viên, đạo diễn và thể loại đã có. Image `dangbahien/film-service:2026-12-06-v1.0-snapshot-search.2` đã qua smoke test local với Elasticsearch và ba API danh sách qua gateway.
+
+## Ngừng áp dụng mã giảm giá tại từng rạp (2026-12-07)
+
+- `DELETE /api/promotions/{id}/cinemas/{cinemaId}` kiểm tra phân công hiện tại của Quản lý và chỉ gỡ liên kết với rạp được chọn. Admin có thể gỡ tại bất kỳ rạp nào. Sau khi gỡ, quyền sửa toàn bộ mã dựa trên các rạp còn lại.
+- Sửa, xóa và gỡ rạp cùng khóa bản ghi mã trong giao dịch. API chặn gỡ rạp cuối cùng để danh sách rỗng không biến mã thành ưu đãi toàn hệ thống.
+- `PromotionServiceImplTest` qua 13 kiểm thử, gồm gỡ đúng rạp được phân công, gọi lại thao tác gỡ, từ chối rạp ngoài phạm vi và giữ lại rạp cuối. Cấu hình Envoy hiện tại đã chuyển tiếp nhóm đường dẫn này sang payment-service.
+
+## Chi tiết nhân viên theo rạp và CCCD đã che (2026-12-07)
+
+- `GetCinemaIdsByUserId` đọc ID rạp trực tiếp để kiểm tra phạm vi, giữ điều kiện rạp chưa xóa và yêu cầu phân công đang hoạt động với Nhân viên. Các RPC gRPC lấy danh sách rạp cũ giữ nguyên payload và bỏ phần gọi ngược để lấy tên quản lý không dùng trong payload.
+- API `GET /api/cinemas/{id}` xác thực quyền xem và hoàn tất đọc DB trước khi gọi `GetUserDirectory` một lần cho quản lý và nhân viên đã phân công. Phản hồi giữ `staffIds` và thêm `staffs` chỉ chứa ID, tên và CCCD đã che cho Admin hoặc Quản lý có quyền xem rạp.
+- Admin cập nhật hoặc xóa năm số cuối ở form sửa hồ sơ Nhân viên. `user-service` lưu chuỗi tối đa năm chữ số, giữ số 0 đầu, và chỉ trả chuỗi đã che. API từ chối tài khoản khác ghi giá trị và từ chối chuỗi dài hơn năm chữ số.
+- Test local dùng PostgreSQL thật, dịch vụ Identity giả lập và giới hạn pool 6/4. Toàn bộ 360 lượt đọc với tối đa 30 request đồng thời thành công, p95 293 ms, cao nhất 358 ms. Log không ghi timeout Hikari hay lỗi `9105`/`9500`. Build Java với 68 unit test qua.
+- Khi phát hành riêng từng service, nâng `cinema-service` trước để cung cấp RPC kiểm tra phạm vi mới, kế tiếp nâng `user-service` để cung cấp danh sách theo nhóm, sau đó mới phát hành frontend. Cấu hình `ddl-auto=update` tạo cột `cccd_last_five` nullable trong DB của `user-service`.

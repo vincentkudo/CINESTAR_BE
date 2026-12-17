@@ -33,6 +33,18 @@ public class UploadProperties {
     @Min(1)
     private long videoSessionTtlMinutes = 120;
 
+    @Min(1)
+    private int videoMaxWriters = 4;
+
+    @Min(1)
+    private int videoMaxSessions = 10;
+
+    private DataSize videoReservedCapacity = DataSize.ofGigabytes(10);
+
+    private DataSize videoDiskReserve = DataSize.ofGigabytes(1);
+
+    private DataSize videoWriteRatePerStream = DataSize.ofMegabytes(4);
+
     @NotBlank
     private String cleanupCron;
 

@@ -10,6 +10,9 @@ import java.util.UUID;
 
 public interface VideoUploadSessionRepository extends JpaRepository<VideoUploadSession, UUID> {
 
+    List<VideoUploadSession> findByStatusInAndExpiresAtAfter(
+            List<VideoUploadSessionStatus> statuses, LocalDateTime now);
+
     List<VideoUploadSession> findByStatusInAndExpiresAtBefore(
             List<VideoUploadSessionStatus> statuses,
             LocalDateTime expiresAt);

@@ -1,6 +1,5 @@
 package com.cinema.payment_service.config;
 
-import jakarta.annotation.PostConstruct;
 import lombok.Getter;
 import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -19,8 +18,7 @@ public class MomoGatewayProperties {
     private String requestType = "captureWallet";
     private String lang = "vi";
 
-    @PostConstruct
-    void validate() {
+    public void validate() {
         requireText(baseUrl, "MOMO_BASE_URL");
         requireText(partnerCode, "MOMO_PARTNER_CODE");
         requireText(accessKey, "MOMO_ACCESS_KEY");

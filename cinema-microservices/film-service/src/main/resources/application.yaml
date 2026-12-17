@@ -53,14 +53,45 @@ spring:
     server:
       port: ${GRPC_SERVER_PORT:9192}
     client:
-      channels:
+      channel:
         cinema:
-          address: "${CINEMA_GRPC_HOST:localhost}:${CINEMA_GRPC_PORT:9196}"
+          target: "static://${CINEMA_GRPC_HOST:localhost}:${CINEMA_GRPC_PORT:9196}"
         showtime:
-          address: "${SHOWTIME_GRPC_HOST:localhost}:${SHOWTIME_GRPC_PORT:9194}"
+          target: "static://${SHOWTIME_GRPC_HOST:localhost}:${SHOWTIME_GRPC_PORT:9194}"
         review:
-          address: "${REVIEW_GRPC_HOST:localhost}:${REVIEW_GRPC_PORT:9198}"
+          target: "static://${REVIEW_GRPC_HOST:localhost}:${REVIEW_GRPC_PORT:9198}"
 server:
   port: ${SERVER_PORT:8092}
   http2:
     enabled: true
+
+spring.kafka:
+  bootstrap-servers: ${FILM_SEARCH_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+  producer:
+    acks: all
+    properties:
+      max.block.ms: 3000
+  consumer:
+    auto-offset-reset: earliest
+    enable-auto-commit: false
+    max-poll-records: 100
+  listener:
+    type: batch
+
+film.import:
+  cinestar-cron: "${FILM_IMPORT_CINESTAR_CRON:0 0 0 * * *}"
+  cgv-cron: "${FILM_IMPORT_CGV_CRON:0 0 0 * * *}"
+  catalog-cleanup-cron: "${FILM_IMPORT_CATALOG_CLEANUP_CRON:0 5 0 * * *}"
+  limit: ${FILM_IMPORT_LIMIT:100}
+
+film.search:
+  enabled: ${FILM_SEARCH_ENABLED:false}
+  read-enabled: ${FILM_SEARCH_READ_ENABLED:true}
+  url: ${FILM_SEARCH_URL:http://localhost:9200}
+  api-key: ${FILM_SEARCH_API_KEY:}
+  cursor-key: ${FILM_SEARCH_CURSOR_KEY:}
+  index: ${FILM_SEARCH_INDEX:cinestar-films-v1}
+  topic: ${FILM_SEARCH_TOPIC:cinestar.film.search}
+  replicas: ${FILM_SEARCH_REPLICAS:0}
+  sync-delay-ms: ${FILM_SEARCH_SYNC_DELAY_MS:2000}
+  max-lag-seconds: ${FILM_SEARCH_MAX_LAG_SECONDS:30}

@@ -10,7 +10,6 @@ public record BookingRevenueItemResponse(
         UUID cinemaId,
         String cinemaName,
         long totalBookings,
-        long pendingCount,
         long reservedCount,
         long confirmedCount,
         long expiredCount,

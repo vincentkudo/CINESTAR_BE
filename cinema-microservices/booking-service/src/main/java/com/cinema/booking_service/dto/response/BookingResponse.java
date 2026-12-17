@@ -28,6 +28,7 @@ public class BookingResponse {
     private CustomerInfoResponse customerInfo;
     private PaymentStatus paymentStatus;
     private BookingStatus bookingStatus;
+    private String ticketConfirmationFailure;
     private BigDecimal ticketSubtotal;
     private BigDecimal productSubtotal;
     private BigDecimal finalAmount;

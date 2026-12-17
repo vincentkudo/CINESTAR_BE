@@ -20,7 +20,24 @@ service UserInternalService {
   rpc AddUserLoyaltyPoints(AdjustUserLoyaltyPointsRequest) returns (AdjustUserLoyaltyPointsReply);
   rpc DeductUserLoyaltyPoints(AdjustUserLoyaltyPointsRequest) returns (AdjustUserLoyaltyPointsReply);
   rpc GetUserBasicById(GetUserBasicByIdRequest) returns (GetUserBasicByIdReply);
+  rpc GetUserDirectory(GetUserDirectoryRequest) returns (GetUserDirectoryReply);
   rpc GetCustomerRankById(GetCustomerRankByIdRequest) returns (GetCustomerRankByIdReply);
+}
+
+message GetUserDirectoryRequest {
+  repeated string user_ids = 1;
+}
+
+message UserDirectoryPayload {
+  string id = 1;
+  string name = 2;
+  string masked_cccd = 3;
+}
+
+message GetUserDirectoryReply {
+  bool success = 1;
+  string error_key = 2;
+  repeated UserDirectoryPayload users = 3;
 }
 
 message CreateCustomerProfileRequest {

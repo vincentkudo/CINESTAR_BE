@@ -28,7 +28,12 @@ upload:
   image-max-file-count: ${UPLOAD_IMAGE_MAX_FILE_COUNT:5}
   image-max-size: ${UPLOAD_IMAGE_MAX_SIZE:10MB}
   video-max-size: ${UPLOAD_VIDEO_MAX_SIZE:10GB}
-  video-chunk-size: ${UPLOAD_VIDEO_CHUNK_SIZE:20MB}
+  video-chunk-size: ${UPLOAD_VIDEO_CHUNK_SIZE:16MB}
+  video-max-writers: ${UPLOAD_VIDEO_MAX_WRITERS:4}
+  video-max-sessions: ${UPLOAD_VIDEO_MAX_SESSIONS:10}
+  video-reserved-capacity: ${UPLOAD_VIDEO_RESERVED_CAPACITY:10GB}
+  video-disk-reserve: ${UPLOAD_VIDEO_DISK_RESERVE:1GB}
+  video-write-rate-per-stream: ${UPLOAD_VIDEO_WRITE_RATE_PER_STREAM:4MB}
   video-session-ttl-minutes: ${UPLOAD_VIDEO_SESSION_TTL_MINUTES:120}
   cleanup-cron: ${UPLOAD_CLEANUP_CRON:0 */15 * * * *}
   allowed-image-content-types:

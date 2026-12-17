@@ -165,16 +165,6 @@ class PromotionServiceImplTest {
         when(httpRequest.getHeader("X-User-Role")).thenReturn("ADMIN");
         when(httpRequest.getHeader("X-User-ID")).thenReturn(userId.toString());
         when(promotionRepository.existsByCodeIgnoreCaseAndIsDeletedFalse("VIP10")).thenReturn(false);
-        when(customerRankGrpcClient.getCustomerRankById(rankId)).thenReturn(
-                new CustomerRankGrpcClient.CustomerRankInfo(
-                        rankId,
-                        "GOLD",
-                        "Gold",
-                        BigDecimal.valueOf(1000000),
-                        BigDecimal.valueOf(1000),
-                        BigDecimal.ONE,
-                        3,
-                        "ACTIVE"));
         when(promotionRepository.save(any(Promotion.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         ActionMessageResponse response = promotionService.createPromotion(request, httpRequest);
@@ -201,7 +191,7 @@ class PromotionServiceImplTest {
 
         when(httpRequest.getHeader("X-User-Role")).thenReturn("ADMIN");
         when(httpRequest.getHeader("X-User-ID")).thenReturn(userId.toString());
-        when(promotionRepository.findById(promotionId)).thenReturn(Optional.of(promotion));
+        when(promotionRepository.findByIdForUpdate(promotionId)).thenReturn(Optional.of(promotion));
         when(promotionRepository.existsByCodeIgnoreCaseAndIsDeletedFalseAndIdNot("SALE10", promotionId))
                 .thenReturn(false);
         when(promotionRepository.save(any(Promotion.class))).thenAnswer(invocation -> invocation.getArgument(0));
@@ -241,19 +231,9 @@ class PromotionServiceImplTest {
 
         when(httpRequest.getHeader("X-User-Role")).thenReturn("ADMIN");
         when(httpRequest.getHeader("X-User-ID")).thenReturn(userId.toString());
-        when(promotionRepository.findById(promotionId)).thenReturn(Optional.of(promotion));
+        when(promotionRepository.findByIdForUpdate(promotionId)).thenReturn(Optional.of(promotion));
         when(promotionRepository.existsByCodeIgnoreCaseAndIsDeletedFalseAndIdNot("SALE10", promotionId))
                 .thenReturn(false);
-        when(customerRankGrpcClient.getCustomerRankById(rankId)).thenReturn(
-                new CustomerRankGrpcClient.CustomerRankInfo(
-                        rankId,
-                        "GOLD",
-                        "Gold",
-                        BigDecimal.valueOf(1000000),
-                        BigDecimal.valueOf(1000),
-                        BigDecimal.ONE,
-                        3,
-                        "ACTIVE"));
         when(promotionRepository.save(any(Promotion.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         PromotionUpsertRequest request = PromotionUpsertRequest.builder()
@@ -293,7 +273,7 @@ class PromotionServiceImplTest {
 
         when(httpRequest.getHeader("X-User-Role")).thenReturn("ADMIN");
         when(httpRequest.getHeader("X-User-ID")).thenReturn(userId.toString());
-        when(promotionRepository.findById(promotionId)).thenReturn(Optional.of(promotion));
+        when(promotionRepository.findByIdForUpdate(promotionId)).thenReturn(Optional.of(promotion));
         when(promotionRepository.existsByCodeIgnoreCaseAndIsDeletedFalseAndIdNot("SALE10", promotionId))
                 .thenReturn(false);
         when(promotionRepository.save(any(Promotion.class))).thenAnswer(invocation -> invocation.getArgument(0));
@@ -331,6 +311,69 @@ class PromotionServiceImplTest {
         assertEquals(1, savedFilmMappings.size());
         assertEquals(filmId, savedFilmMappings.get(0).getFilmId());
         assertEquals(SuccessMessage.PROMOTION_UPDATED.getMessage(), response.getMessage());
+    }
+
+    @Test
+    void removePromotionCinema_shouldRemoveOnlyManagersOwnCinemaAndAllowRetry() {
+        UUID promotionId = UUID.randomUUID();
+        UUID managerId = UUID.randomUUID();
+        UUID ownCinemaId = UUID.randomUUID();
+        Promotion promotion = new Promotion();
+        PromotionCinema ownMapping = new PromotionCinema();
+        ownMapping.setCinemaId(ownCinemaId);
+        PromotionCinema otherMapping = new PromotionCinema();
+        otherMapping.setCinemaId(UUID.randomUUID());
+
+        when(httpRequest.getHeader("X-User-Role")).thenReturn("MANAGER");
+        when(httpRequest.getHeader("X-User-ID")).thenReturn(managerId.toString());
+        when(cinemaGrpcClient.getCinemasByUserId(managerId, "MANAGER"))
+                .thenReturn(List.of(new CinemaGrpcClient.CinemaSummary(ownCinemaId, "Own cinema")));
+        when(promotionRepository.findByIdForUpdate(promotionId)).thenReturn(Optional.of(promotion));
+        when(promotionCinemaRepository.findAllByPromotionId(promotionId))
+                .thenReturn(List.of(otherMapping, ownMapping))
+                .thenReturn(List.of(otherMapping));
+
+        promotionService.removePromotionCinema(promotionId, ownCinemaId, httpRequest);
+        promotionService.removePromotionCinema(promotionId, ownCinemaId, httpRequest);
+
+        verify(promotionCinemaRepository).delete(ownMapping);
+        verify(promotionCinemaRepository, never()).delete(otherMapping);
+        verify(promotionCinemaRepository, never()).deleteByPromotionId(promotionId);
+    }
+
+    @Test
+    void removePromotionCinema_shouldDenyManagerOutsideAssignedCinema() {
+        UUID promotionId = UUID.randomUUID();
+        UUID managerId = UUID.randomUUID();
+        UUID ownCinemaId = UUID.randomUUID();
+        when(httpRequest.getHeader("X-User-Role")).thenReturn("MANAGER");
+        when(httpRequest.getHeader("X-User-ID")).thenReturn(managerId.toString());
+        when(cinemaGrpcClient.getCinemasByUserId(managerId, "MANAGER"))
+                .thenReturn(List.of(new CinemaGrpcClient.CinemaSummary(ownCinemaId, "Own cinema")));
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> promotionService.removePromotionCinema(promotionId, UUID.randomUUID(), httpRequest));
+
+        assertEquals(ErrorCode.FORBIDDEN, error.getErrorCode());
+        verify(promotionRepository, never()).findByIdForUpdate(promotionId);
+    }
+
+    @Test
+    void removePromotionCinema_shouldKeepLastCinemaEvenForAdmin() {
+        UUID promotionId = UUID.randomUUID();
+        UUID cinemaId = UUID.randomUUID();
+        PromotionCinema mapping = new PromotionCinema();
+        mapping.setCinemaId(cinemaId);
+        when(httpRequest.getHeader("X-User-Role")).thenReturn("ADMIN");
+        when(httpRequest.getHeader("X-User-ID")).thenReturn(UUID.randomUUID().toString());
+        when(promotionRepository.findByIdForUpdate(promotionId)).thenReturn(Optional.of(new Promotion()));
+        when(promotionCinemaRepository.findAllByPromotionId(promotionId)).thenReturn(List.of(mapping));
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> promotionService.removePromotionCinema(promotionId, cinemaId, httpRequest));
+
+        assertEquals(ErrorCode.PROMOTION_LAST_CINEMA_REQUIRED, error.getErrorCode());
+        verify(promotionCinemaRepository, never()).delete(any());
     }
 
     @Test

@@ -124,12 +124,12 @@ docker compose -f compose.prod.yaml down -v
 
 ## CI/CD Tự Động
 
-Repo này đã có workflow GitHub Actions tại [`.github/workflows/ci-cd.yml`](/C:/hoctap/Study/KLTN/CinemaStar/cinema-microservices/.github/workflows/ci-cd.yml) với luồng:
+Repo này có workflow GitHub Actions tại [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml) với luồng:
 
 1. Push lên `main`.
 2. Chạy `./mvnw test`.
-3. Build và push Docker image cho từng service lên GHCR.
-4. SSH vào VPS và chạy `docker compose -f compose.prod.yaml pull && docker compose -f compose.prod.yaml up -d --remove-orphans`.
+3. Build và push 12 Docker image lên Docker Hub (`dangbahien/<service>:<commit-sha>`).
+4. Dùng `cloudflared access ssh` qua Cloudflare Access để vào VPS, cập nhật repo, pull đúng tag vừa build và chạy lại các service bằng Docker Compose.
 
 Secrets cần cấu hình trên GitHub:
 
@@ -137,15 +137,21 @@ Secrets cần cấu hình trên GitHub:
 - `VPS_USER`
 - `VPS_SSH_KEY`
 - `VPS_APP_DIR`
-- `GHCR_USERNAME`
-- `GHCR_READ_TOKEN`
-- `VPS_SSH_PORT` nếu VPS không dùng port `22`
+- `DOCKERHUB_USERNAME`
+- `DOCKERHUB_TOKEN` (Docker Hub access token có quyền push, dùng ở bước build)
+- `DOCKERHUB_READ_TOKEN` (token chỉ có quyền pull, dùng khi VPS đăng nhập)
+- `CF_ACCESS_CLIENT_ID` và `CF_ACCESS_CLIENT_SECRET` (Cloudflare Access service token)
+- `VPS_SSH_KNOWN_HOSTS` (dòng host key SSH đã xác minh của VPS)
 
 Trên VPS, cần có sẵn:
 
 - Docker và Docker Compose
 - file env production chứa các biến như `JWT_SECRET`, `GOOGLE_CLIENT_IDS`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `VIETQR_API_KEY`, `MOMO_SECRET_KEY`, ...
-- quyền `docker login` vào GHCR bằng `GHCR_USERNAME` / `GHCR_READ_TOKEN`
+- repo đã được clone tại `VPS_APP_DIR`, trên nhánh `main`, không có thay đổi chưa commit; GitHub Actions sẽ chạy `git pull --ff-only`
+- các biến ứng dụng và secret production phải được giữ trong `.env` trên VPS; workflow chỉ truyền `IMAGE_REPO` và `IMAGE_TAG` cho lệnh Compose
+- Cloudflare Access SSH app phải có policy `Service Auth` cho service token dùng bởi GitHub Actions
+- VPS host key phải được xác minh trước và lưu vào `VPS_SSH_KNOWN_HOSTS`; không tắt `StrictHostKeyChecking`
+- Docker Hub token chỉ đọc được truyền qua SSH để VPS đăng nhập trước khi pull image
 
 ## Các Nhóm API Chính
 

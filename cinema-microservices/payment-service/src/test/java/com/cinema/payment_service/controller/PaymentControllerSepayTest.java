@@ -153,13 +153,28 @@ class PaymentControllerSepayTest {
         assertFalse(gateway.accepts("Apikey wrong"));
         assertTrue(gateway.accepts("Apikey test-key"));
         var transfer = new SepayIncomingTransferRequest(218L, "in", "001234567", null,
-                "cs0123456789abcdef01234567", BigDecimal.valueOf(200000), "2026-12-17 18:00:00", "BANK-01");
+                "cs0123456789abcdef01234567", null, BigDecimal.valueOf(200000), "2026-12-17 18:00:00", "BANK-01");
         var notice = gateway.decodeIncomingTransfer(transfer).orElseThrow();
         assertEquals("CS0123456789ABCDEF01234567", notice.orderReference());
         assertEquals("SEPAY:218", notice.eventKey());
         assertEquals("BANK-01", notice.bankReference());
         assertTrue(gateway.decodeIncomingTransfer(new SepayIncomingTransferRequest(
-                219L, "out", "001234567", null, transfer.code(), transfer.transferAmount(),
+                219L, "out", "001234567", null, transfer.code(), null, transfer.transferAmount(),
                 transfer.transactionDate(), null)).isEmpty());
+    }
+
+    @Test
+    void gatewayUsesOnlyAnUnambiguousCompleteCodeFromTheTransferContent() {
+        var gateway = new SepayPaymentGateway("MBBank", "001234567", "test-key", "", "", true, false);
+        String code = "CS0123456789ABCDEF01234567";
+        var transfer = new SepayIncomingTransferRequest(219L, "in", "001234567", null, null,
+                code + "- Ma GD ACSP/ test", BigDecimal.valueOf(210000), "2026-12-18 14:15:00", "BANK-02");
+
+        assertEquals(code, gateway.decodeIncomingTransfer(transfer).orElseThrow().orderReference());
+        for (String ambiguous : new String[]{code + " CSFFFFFFFFFFFFFFFFFFFFFFFF", "X" + code, code + "F"}) {
+            assertTrue(gateway.decodeIncomingTransfer(new SepayIncomingTransferRequest(
+                    transfer.id(), transfer.transferType(), transfer.accountNumber(), null, null, ambiguous,
+                    transfer.transferAmount(), transfer.transactionDate(), transfer.referenceCode())).isEmpty());
+        }
     }
 }

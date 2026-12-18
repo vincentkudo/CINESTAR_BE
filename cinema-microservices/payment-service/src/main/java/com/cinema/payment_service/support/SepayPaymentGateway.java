@@ -32,11 +32,15 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 @Component
 public class SepayPaymentGateway implements RefundablePaymentGateway {
     public static final String METHOD = "SEPAY";
     private static final ObjectMapper API_JSON = new ObjectMapper();
+    private static final Pattern ORDER_CODE = Pattern.compile("CS[0-9A-F]{24}", Pattern.CASE_INSENSITIVE);
+    private static final Pattern ORDER_CODE_IN_CONTENT = Pattern.compile(
+            "(?<![A-Z0-9])" + ORDER_CODE.pattern() + "(?![A-Z0-9])", Pattern.CASE_INSENSITIVE);
     private static final DateTimeFormatter TRANSACTION_DATE =
             DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss").withResolverStyle(ResolverStyle.STRICT);
     private final String bank;
@@ -145,8 +149,11 @@ public class SepayPaymentGateway implements RefundablePaymentGateway {
     public Optional<GatewayPaymentNotification> decodeIncomingTransfer(SepayIncomingTransferRequest transfer) {
         String recipient = transfer.subAccount() == null || transfer.subAccount().isBlank()
                 ? transfer.accountNumber() : transfer.subAccount();
-        if (!"in".equals(transfer.transferType()) || !account.equals(recipient)
-                || transfer.code() == null || !transfer.code().matches("(?i)CS[0-9A-F]{24}")) {
+        if (!"in".equals(transfer.transferType()) || !account.equals(recipient)) {
+            return Optional.empty();
+        }
+        String orderCode = resolveOrderCode(transfer.code(), transfer.content());
+        if (orderCode == null) {
             return Optional.empty();
         }
         if (transfer.id() == null || transfer.id() <= 0
@@ -160,10 +167,24 @@ public class SepayPaymentGateway implements RefundablePaymentGateway {
         String providerRef = transfer.id().toString();
         String bankReference = transfer.referenceCode() == null || transfer.referenceCode().isBlank()
                 ? null : transfer.referenceCode();
-        return Optional.of(new GatewayPaymentNotification(METHOD, transfer.code().toUpperCase(Locale.ROOT),
+        return Optional.of(new GatewayPaymentNotification(METHOD, orderCode.toUpperCase(Locale.ROOT),
                 providerRef, "SEPAY:" + providerRef, transfer.transferAmount(), paidAt, true, null, bankReference));
     }
 
+    private static String resolveOrderCode(String reportedCode, String content) {
+        if (reportedCode != null && !reportedCode.isBlank()) {
+            return ORDER_CODE.matcher(reportedCode).matches() ? reportedCode : null;
+        }
+        if (content == null) {
+            return null;
+        }
+        var matches = ORDER_CODE_IN_CONTENT.matcher(content);
+        if (!matches.find()) {
+            return null;
+        }
+        String code = matches.group();
+        return matches.find() ? null : code;
+    }
     public static String orderCode(UUID bookingId, UUID attemptId) {
         String seed = bookingId + ":" + (attemptId == null ? UUID.randomUUID() : attemptId);
         String suffix = UUID.nameUUIDFromBytes(seed.getBytes(StandardCharsets.UTF_8))
@@ -207,7 +228,9 @@ public class SepayPaymentGateway implements RefundablePaymentGateway {
         List<Transfer> matches = new ArrayList<>();
         for (JsonNode row : data) {
             String bankRef = row.path("reference_number").asText(null);
-            if (!code.equalsIgnoreCase(row.path("code").asText())
+            String rowCode = resolveOrderCode(row.path("code").asText(null),
+                    row.path("transaction_content").asText(null));
+            if (!code.equalsIgnoreCase(rowCode)
                     || !accountId.toString().equalsIgnoreCase(row.path("bank_account_id").asText())
                     || !"in".equals(row.path("transfer_type").asText())
                     || reference != null && !reference.equals(bankRef)) {

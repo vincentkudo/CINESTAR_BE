@@ -6,4 +6,4 @@ import java.math.BigDecimal;
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record SepayIncomingTransferRequest(Long id, String transferType, String accountNumber, String subAccount,
-        String code, BigDecimal transferAmount, String transactionDate, String referenceCode) {}
+        String code, String content, BigDecimal transferAmount, String transactionDate, String referenceCode) {}

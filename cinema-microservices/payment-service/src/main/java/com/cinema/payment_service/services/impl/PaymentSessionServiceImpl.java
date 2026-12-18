@@ -11,7 +11,7 @@ import com.cinema.payment_service.dto.request.FilmRevenueReportRequest;
 import com.cinema.payment_service.dto.request.PaymentSessionField;
 import com.cinema.payment_service.dto.request.PromotionPreviewRequest;
 import com.cinema.payment_service.dto.request.RefundPaymentRequest;
-import com.cinema.payment_service.dto.momo.MomoIpnRequest;
+import com.cinema.payment_service.dto.request.SepayIncomingTransferRequest;
 import com.cinema.payment_service.dto.response.CinemaRevenueItemResponse;
 import com.cinema.payment_service.dto.response.CinemaRevenueReportResponse;
 import com.cinema.payment_service.dto.response.CinemaRevenueSummaryResponse;
@@ -47,11 +47,13 @@ import com.cinema.payment_service.services.PaymentSessionService;
 import com.cinema.messaging.PaymentSucceededEvent;
 import com.cinema.payment_service.messaging.PaymentSucceededOutboxEntry;
 import com.cinema.payment_service.messaging.PaymentSucceededOutboxRepository;
-import com.cinema.payment_service.vnpay.VnpayRefundOutboxEntry;
-import com.cinema.payment_service.vnpay.VnpayRefundOutboxRepository;
-import com.cinema.payment_service.support.MomoPaymentGateway;
+import com.cinema.payment_service.entity.PaymentRefundOutboxEntry;
+import com.cinema.payment_service.repository.PaymentRefundOutboxRepository;
 import com.cinema.payment_service.support.GatewayPaymentNotification;
 import com.cinema.payment_service.support.GatewayPaymentNotification.Outcome;
+import com.cinema.payment_service.support.PaymentGateway;
+import com.cinema.payment_service.support.PaymentGatewayRegistry;
+import com.cinema.payment_service.support.SepayPaymentGateway;
 import com.cinema.payment_service.support.VnpayPaymentGateway;
 import com.cinema.payment_service.support.PromotionEngine;
 import com.cinema.payment_service.support.PromotionQuote;
@@ -65,9 +67,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import jakarta.servlet.http.HttpServletRequest;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.http.HttpStatus;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
@@ -81,6 +83,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.EnumSet;
 import java.util.UUID;
 import java.time.Instant;
@@ -102,14 +105,15 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
     private final UserGrpcClient userGrpcClient;
     private final PaymentTransactionPromotionRepository paymentTransactionPromotionRepository;
     private final PromotionRepository promotionRepository;
-    private final MomoPaymentGateway momoPaymentGateway;
     private final VnpayPaymentGateway vnpayPaymentGateway;
+    private final SepayPaymentGateway sepayPaymentGateway;
+    private final PaymentGatewayRegistry paymentGatewayRegistry;
     private final PromotionEngine promotionEngine;
     private final RevenueReportSupport revenueReportSupport;
     private final PaymentMapper paymentMapper;
     private final ObjectMapper objectMapper;
     private final PaymentSucceededOutboxRepository paymentSucceededOutboxRepository;
-    private final VnpayRefundOutboxRepository vnpayRefundOutboxRepository;
+    private final PaymentRefundOutboxRepository paymentRefundOutboxRepository;
     private final PaymentCustomerRankSettlementOutboxService paymentCustomerRankSettlementOutboxService;
 
     @Override
@@ -127,6 +131,13 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
         }
 
         UUID bookingId = request.getBookingId();
+        PaymentGateway gateway = paymentGatewayRegistry.resolve(request.getPaymentMethod());
+        String method = gateway.paymentMethod();
+        try {
+            gateway.validateConfiguration();
+        } catch (IllegalStateException exception) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST);
+        }
         paymentTransactionRepository.lockCheckout(bookingId);
         String requestedPromotionCode = normalizePromotionCode(request.getPromotionCode());
         UUID requestedPromotionId = request.getPromotionId();
@@ -135,7 +146,7 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
         BookingGrpcClient.BookingPaymentContext bookingContext = bookingGrpcClient.getBookingPaymentContext(bookingId);
         ensureRequesterCanCreateSessionForBooking(requesterUserId, requesterRole, bookingContext);
         UUID idempotencyKey = request.getIdempotencyKey();
-        String invoiceNumber = idempotencyKey == null ? null : "PAY-" + bookingId + "-" + idempotencyKey;
+        String invoiceNumber = idempotencyKey == null ? null : gateway.createOrderReference(bookingId, idempotencyKey);
         String fingerprint = idempotencyKey == null ? null
                 : requestedPromotionId + "|" + requestedLoyaltyPointsUsed + "|" + requestedPromotionCode;
         if (invoiceNumber != null) {
@@ -179,7 +190,7 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
             if (requiresTransactionOwnershipCheck(requesterRole)) {
                 ensureRequesterOwnsTransaction(latest, requesterUserId);
             }
-            if (idempotencyKey == null && isReusable(latest, bookingContext, vnpayPaymentGateway.paymentMethod())
+            if (idempotencyKey == null && isReusable(latest, bookingContext, method)
                     && canReuseLatestTransaction(
                             latest,
                             requestedPromotionId,
@@ -207,9 +218,9 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
         transaction.setTicketSubtotalSnapshot(normalizeAmount(bookingContext.ticketSubtotal()));
         transaction.setProductSubtotalSnapshot(normalizeAmount(bookingContext.productSubtotal()));
         transaction.setCurrency("VND");
-        transaction.setPaymentMethod(vnpayPaymentGateway.paymentMethod());
+        transaction.setPaymentMethod(method);
         transaction.setOrderInvoiceNumber(
-                invoiceNumber == null ? buildInvoiceNumber(bookingContext.bookingId()) : invoiceNumber);
+                invoiceNumber != null ? invoiceNumber : gateway.createOrderReference(bookingId, null));
         transaction.setCheckoutRequestFingerprint(fingerprint);
         transaction.setStatus(PaymentTransactionStatus.PENDING);
         LocalDateTime holdUntil = bookingContext.reservedUntil();
@@ -225,6 +236,7 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
                 bookingContext,
                 requesterUserId);
         applyLoyaltyPointsIfNeeded(transaction, requestedLoyaltyPointsUsed);
+        gateway.validateCheckoutAmount(transaction.getAmount());
         syncBookingPromotionSnapshot(
                 bookingContext,
                 transaction,
@@ -235,12 +247,12 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
         String clientIp = attributes instanceof org.springframework.web.context.request.ServletRequestAttributes servlet
                 ? servlet.getRequest().getRemoteAddr()
                 : "127.0.0.1";
-        var checkout = vnpayPaymentGateway.openCheckout(transaction, bookingContext, clientIp);
+        var checkout = gateway.openCheckout(transaction, bookingContext, clientIp);
         transaction.setPayUrl(checkout.getPayUrl());
         transaction.setCheckoutPayloadJson(checkout.getRequestPayloadJson());
         transaction.setResponsePayloadJson(checkout.getResponsePayloadJson());
         PaymentTransaction savedTransaction = paymentTransactionRepository.saveAndFlush(transaction);
-        vnpayPaymentGateway.scheduleReconciliation(savedTransaction);
+        gateway.onCheckoutSaved(savedTransaction);
         savePromotionSnapshots(savedTransaction, appliedPromotions);
         return ActionMessageResponse.builder()
                 .message(SuccessMessage.PAYMENT_SESSION_CREATED.getMessage())
@@ -275,7 +287,8 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
                 .findFirstByBookingIdOrderByTimeCreatedDesc(bookingId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         ensureRequesterCanCompleteSession(transaction, requesterUserId, requesterRole);
-        if ("VNPAY".equals(transaction.getPaymentMethod())) {
+        if ("VNPAY".equals(transaction.getPaymentMethod())
+                || SepayPaymentGateway.METHOD.equals(transaction.getPaymentMethod())) {
             throw new BusinessException(ErrorCode.PAYMENT_SESSION_STATUS_INVALID);
         }
 
@@ -406,11 +419,11 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
         if (bookingId == null) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
+        paymentTransactionRepository.lockCheckout(bookingId);
 
         PaymentTransaction transaction = paymentTransactionRepository
                 .findFirstByBookingIdOrderByTimeCreatedDesc(bookingId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
-
         if (transaction.getStatus() == PaymentTransactionStatus.REFUNDED) {
             enqueueRefundSettlement(transaction, "completeRefund:alreadyRefunded");
             return ActionMessageResponse.builder()
@@ -427,6 +440,20 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
             throw new BusinessException(ErrorCode.REFUND_AMOUNT_INVALID);
         }
 
+        if (SepayPaymentGateway.METHOD.equals(transaction.getPaymentMethod())) {
+            var refundJob = paymentRefundOutboxRepository.findById(transaction.getId());
+            if (refundJob.isPresent()) {
+                if (refundJob.get().getNextAttemptAt() == null) {
+                    throw new BusinessException(ErrorCode.REFUND_STATUS_INVALID);
+                }
+                return refundQueuedResponse();
+            }
+            if (sepayPaymentGateway.canRefund()) {
+                transaction.setRefundAmount(refundAmount);
+                paymentRefundOutboxRepository.save(new PaymentRefundOutboxEntry(transaction, "ADMIN_APPROVED", Instant.now()));
+                return refundQueuedResponse();
+            }
+        }
         transaction.setStatus(PaymentTransactionStatus.REFUNDED);
         transaction.setRefundAmount(refundAmount);
         transaction.setRefundedAt(LocalDateTime.now());
@@ -436,6 +463,10 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
         return ActionMessageResponse.builder()
                 .message(SuccessMessage.PAYMENT_REFUND_COMPLETED.getMessage())
                 .build();
+    }
+
+    private ActionMessageResponse refundQueuedResponse() {
+        return ActionMessageResponse.builder().message(SuccessMessage.PAYMENT_REFUND_REQUESTED.getMessage()).build();
     }
 
     @Override
@@ -603,18 +634,6 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
 
     @Override
     @Transactional
-    public WebhookProcessingResult handleMomoWebhook(MomoIpnRequest request) {
-        return processMomoCallback(request);
-    }
-
-    @Override
-    @Transactional
-    public WebhookProcessingResult handleMomoReturn(MomoIpnRequest request) {
-        return processMomoCallback(request);
-    }
-
-    @Override
-    @Transactional
     public void expireDueSessions() {
         List<PaymentTransaction> dueTransactions = paymentTransactionRepository.findAllByStatusAndExpiresAtBefore(
                 PaymentTransactionStatus.PENDING,
@@ -643,11 +662,45 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
 
     @Override
     @Transactional
+    public HttpStatus handleSepayIncomingTransfer(String authorization, SepayIncomingTransferRequest request) {
+        if (!sepayPaymentGateway.accepts(authorization)) {
+            return HttpStatus.UNAUTHORIZED;
+        }
+        Optional<GatewayPaymentNotification> incomingTransfer;
+        try {
+            incomingTransfer = sepayPaymentGateway.decodeIncomingTransfer(request);
+        } catch (IllegalArgumentException | java.time.DateTimeException exception) {
+            return HttpStatus.BAD_REQUEST;
+        }
+        incomingTransfer.ifPresent(notice -> {
+            Outcome outcome = applyGatewayNotification(notice);
+            if (outcome == Outcome.ORDER_NOT_FOUND || outcome == Outcome.AMOUNT_MISMATCH) {
+                log.warn("SePay transfer requires reconciliation id={} outcome={}", notice.providerReference(), outcome);
+            }
+        });
+        return HttpStatus.CREATED;
+    }
+
+    @Override
+    @Transactional
     public Outcome applyGatewayNotification(GatewayPaymentNotification notice) {
         String reference = notice.orderReference();
         UUID bookingId = paymentTransactionRepository.findBookingIdByOrderInvoiceNumber(reference).orElse(null);
         if (bookingId == null) {
             return Outcome.ORDER_NOT_FOUND;
+        }
+        if (SepayPaymentGateway.METHOD.equals(notice.paymentMethod())) {
+            String identity = notice.bankReference() == null ? notice.eventKey()
+                    : "SEPAY:" + notice.bankReference() + ":" + notice.paidAt() + ":" + notice.amount().stripTrailingZeros();
+            UUID eventLock = UUID.nameUUIDFromBytes(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            paymentTransactionRepository.lockCheckout(eventLock);
+            if (paymentTransactionRepository.existsByPaymentMethodAndWebhookEventKey(
+                    notice.paymentMethod(), notice.eventKey())
+                    || (notice.bankReference() != null
+                    && paymentTransactionRepository.existsByPaymentMethodAndSepayBankReferenceAndPaidAtAndAmount(
+                            notice.paymentMethod(), notice.bankReference(), notice.paidAt(), notice.amount()))) {
+                return Outcome.ALREADY_PROCESSED;
+            }
         }
         paymentTransactionRepository.lockCheckout(bookingId);
         PaymentTransaction transaction = paymentTransactionRepository.findLockedByOrderInvoiceNumber(reference)
@@ -666,6 +719,9 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
             return Outcome.ALREADY_PROCESSED;
         }
         if (notice.paid()) {
+            if (SepayPaymentGateway.METHOD.equals(notice.paymentMethod())) {
+                transaction.setSepayBankReference(notice.bankReference());
+            }
             recordGatewayPayment(transaction, notice.providerReference(), notice.paidAt(), notice.eventKey());
         } else if (status == PaymentTransactionStatus.PENDING
                 || (status == PaymentTransactionStatus.EXPIRED && "VNPAY".equals(notice.paymentMethod()))) {
@@ -682,8 +738,10 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
     private void recordGatewayPayment(PaymentTransaction transaction, String providerRef,
             LocalDateTime paidAt, String webhookEventKey) {
         boolean duplicate = hasOtherCollectedPayment(transaction);
+        boolean sepay = SepayPaymentGateway.METHOD.equals(transaction.getPaymentMethod());
         String confirmationError = null;
         boolean paidAfterReservationExpiry = false;
+        boolean superseded = false;
         if (!duplicate) {
             try {
                 ensurePromotionUsageAvailable(transaction);
@@ -696,18 +754,29 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
                 paidAfterReservationExpiry = vnpayPaymentGateway.isPaymentAfterReservationExpiry(
                         paidAt, bookingContext.reservedUntil());
             }
+            if (sepay) {
+                paidAfterReservationExpiry = !paidAt.isBefore(transaction.getExpiresAt())
+                        || !LocalDateTime.now().isBefore(transaction.getExpiresAt().plusMinutes(1));
+                superseded = paymentTransactionRepository.findFirstByBookingIdOrderByTimeCreatedDesc(
+                        transaction.getBookingId()).filter(latest -> !latest.getId().equals(transaction.getId()))
+                        .isPresent();
+            }
         }
-        boolean refundRequired = duplicate || paidAfterReservationExpiry;
+        boolean refundRequired = duplicate || paidAfterReservationExpiry || superseded;
         String refundReason = duplicate
                 ? "DUPLICATE_BOOKING_PAYMENT"
-                : paidAfterReservationExpiry ? "PAYMENT_AFTER_RESERVATION_EXPIRY" : null;
+                : paidAfterReservationExpiry ? "PAYMENT_AFTER_RESERVATION_EXPIRY"
+                : superseded ? "SUPERSEDED_PAYMENT_SESSION" : null;
         transaction.setStatus(refundRequired
                 ? PaymentTransactionStatus.REFUND_PENDING
                 : PaymentTransactionStatus.PAID);
         transaction.setPaidAt(paidAt);
         transaction.setProviderRef(providerRef);
-        transaction.setFailureReason(refundReason);
+        transaction.setFailureReason(sepay && refundRequired ? "SEPAY_REFUND_REQUIRES_MANUAL_REVIEW" : refundReason);
         if (refundRequired) {
+            if (sepay) {
+                transaction.setSepayUnappliedTransfer(true);
+            }
             transaction.setRefundAmount(normalizeAmount(transaction.getAmount()));
             transaction.setRefundReason(refundReason);
         }
@@ -716,29 +785,13 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
         // Giao dịch trùng hoặc thanh toán sau hạn không được dùng để xác nhận vé;
         // ghi job hoàn tiền cùng transaction để callback ACK nhanh và không mất job
         // nếu service dừng ngay sau khi ghi nhận khoản thanh toán.
-        if (refundRequired) {
-            vnpayRefundOutboxRepository.save(
-                    new VnpayRefundOutboxEntry(transaction, refundReason, Instant.now()));
-        } else {
+        if (refundRequired && (!sepay || sepayPaymentGateway.canRefund())) {
+            paymentRefundOutboxRepository.save(
+                    new PaymentRefundOutboxEntry(transaction, refundReason, Instant.now()));
+        } else if (!refundRequired) {
             enqueuePaymentSucceeded(transaction, confirmationError);
             enqueuePaymentSettlement(transaction, "webhook");
         }
-    }
-
-    private WebhookProcessingResult processMomoCallback(MomoIpnRequest request) {
-        if (request == null || !StringUtils.hasText(request.orderId()) || !StringUtils.hasText(request.signature())) {
-            return new WebhookProcessingResult(HttpStatus.BAD_REQUEST, Map.of(
-                    "success", false, "message", "Invalid webhook payload"));
-        }
-        if (!momoPaymentGateway.verifyNotification(request)) {
-            return new WebhookProcessingResult(HttpStatus.UNAUTHORIZED, Map.of(
-                    "success", false, "message", "Unauthorized"));
-        }
-        GatewayPaymentNotification notice = momoPaymentGateway.decodeNotification(request);
-        Outcome outcome = applyGatewayNotification(notice);
-        return new WebhookProcessingResult(HttpStatus.NO_CONTENT, Map.of(
-                "success", true, "ignored", outcome != Outcome.RECORDED,
-                "paid", notice.paid() && outcome == Outcome.RECORDED, "message", outcome.name()));
     }
 
     private void ensureBookable(BookingGrpcClient.BookingPaymentContext bookingContext) {
@@ -1044,7 +1097,7 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
     }
 
     private void enqueueRefundSettlement(PaymentTransaction transaction, String source) {
-        if (transaction == null) {
+        if (transaction == null || Boolean.TRUE.equals(transaction.getSepayUnappliedTransfer())) {
             return;
         }
         BigDecimal refundAmount = normalizeAmount(
@@ -1340,10 +1393,6 @@ public class PaymentSessionServiceImpl implements PaymentSessionService {
             return ZERO;
         }
         return amount.setScale(0, RoundingMode.HALF_UP);
-    }
-
-    private String buildInvoiceNumber(UUID bookingId) {
-        return "PAY-" + bookingId.toString().replace("-", "") + "-" + System.currentTimeMillis();
     }
 
     private boolean isDuplicateWebhook(PaymentTransaction transaction, String webhookEventKey) {

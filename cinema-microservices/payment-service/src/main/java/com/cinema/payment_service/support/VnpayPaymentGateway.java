@@ -4,8 +4,8 @@ import com.cinema.payment_service.entity.PaymentTransaction;
 import com.cinema.payment_service.dto.response.CheckoutResponse;
 import com.cinema.payment_service.dto.response.RefundResponse;
 import com.cinema.payment_service.grpc.BookingGrpcClient.BookingPaymentContext;
-import com.cinema.payment_service.vnpay.VnpayReconciliation;
-import com.cinema.payment_service.vnpay.VnpayReconciliationRepository;
+import com.cinema.payment_service.entity.PaymentReconciliation;
+import com.cinema.payment_service.repository.PaymentReconciliationRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.MediaType;
@@ -46,10 +46,10 @@ public class VnpayPaymentGateway implements RefundablePaymentGateway {
     private final RestClient queryClient = RestClient.builder().requestFactory(queryRequestFactory()).build();
     @Value("${vnpay.query-url}")
     private URI queryUrl;
-    private final VnpayReconciliationRepository reconciliation;
+    private final PaymentReconciliationRepository reconciliation;
 
     public void scheduleReconciliation(PaymentTransaction transaction) {
-        reconciliation.save(new VnpayReconciliation(transaction));
+        reconciliation.save(new PaymentReconciliation(transaction));
     }
 
     private static JdkClientHttpRequestFactory queryRequestFactory() {
@@ -62,7 +62,7 @@ public class VnpayPaymentGateway implements RefundablePaymentGateway {
     public VnpayPaymentGateway(@Value("${vnpay.pay-url}") URI payUrl,
             @Value("${vnpay.tmn-code}") String terminal,
             @Value("${vnpay.hash-secret}") String secret,
-            @Value("${vnpay.return-url}") URI returnUrl, VnpayReconciliationRepository reconciliation) {
+            @Value("${vnpay.return-url}") URI returnUrl, PaymentReconciliationRepository reconciliation) {
         this.payUrl = payUrl;
         this.terminal = terminal;
         this.secret = secret;
@@ -80,6 +80,18 @@ public class VnpayPaymentGateway implements RefundablePaymentGateway {
     @Override
     public String paymentMethod() {
         return "VNPAY";
+    }
+
+    @Override
+    public String createOrderReference(java.util.UUID bookingId, java.util.UUID idempotencyKey) {
+        return idempotencyKey == null
+                ? "PAY-" + bookingId.toString().replace("-", "") + "-" + System.currentTimeMillis()
+                : "PAY-" + bookingId + "-" + idempotencyKey;
+    }
+
+    @Override
+    public void onCheckoutSaved(PaymentTransaction transaction) {
+        scheduleReconciliation(transaction);
     }
 
     @Override

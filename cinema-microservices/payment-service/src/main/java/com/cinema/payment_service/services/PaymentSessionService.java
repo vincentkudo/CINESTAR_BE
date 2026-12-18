@@ -6,12 +6,12 @@ import com.cinema.payment_service.dto.request.FilmRevenueReportRequest;
 import com.cinema.payment_service.dto.request.PaymentSessionField;
 import com.cinema.payment_service.dto.request.PromotionPreviewRequest;
 import com.cinema.payment_service.dto.request.RefundPaymentRequest;
+import com.cinema.payment_service.dto.request.SepayIncomingTransferRequest;
 import com.cinema.payment_service.dto.response.CinemaRevenueReportResponse;
 import com.cinema.payment_service.dto.response.FilmRevenueReportResponse;
 import com.cinema.payment_service.dto.response.PromotionSelectionResponse;
 import com.cinema.payment_service.dto.response.PromotionPreviewResponse;
 import com.cinema.payment_service.dto.response.PaymentSessionResponse;
-import com.cinema.payment_service.dto.momo.MomoIpnRequest;
 import com.cinema.dto.request.PageRequest;
 import com.cinema.dto.response.ActionMessageResponse;
 import com.cinema.dto.response.PageResponse;
@@ -38,6 +38,8 @@ public interface PaymentSessionService {
 
     ActionMessageResponse completeRefund(UUID bookingId);
 
+    HttpStatus handleSepayIncomingTransfer(String authorization, SepayIncomingTransferRequest request);
+
     CinemaRevenueReportResponse getAllCinemaRevenueReport(CinemaRevenueReportRequest request);
 
     CinemaRevenueReportResponse getMyCinemaRevenueReport(CinemaRevenueReportRequest request, UUID requesterUserId);
@@ -52,16 +54,9 @@ public interface PaymentSessionService {
 
     PromotionSelectionResponse listSelectablePromotions(UUID bookingId, UUID requesterUserId);
 
-    WebhookProcessingResult handleMomoReturn(MomoIpnRequest request);
-
-    WebhookProcessingResult handleMomoWebhook(MomoIpnRequest request);
-
     Map<String, String> handleVnpayIpn(Map<String, String> fields);
 
     Outcome applyGatewayNotification(GatewayPaymentNotification notice);
 
     void expireDueSessions();
-
-    record WebhookProcessingResult(HttpStatus status, Map<String, Object> body) {
-    }
 }

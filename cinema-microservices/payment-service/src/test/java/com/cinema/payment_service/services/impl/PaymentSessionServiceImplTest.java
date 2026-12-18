@@ -1,12 +1,10 @@
 package com.cinema.payment_service.services.impl;
 
-import com.cinema.payment_service.config.MomoGatewayProperties;
 import com.cinema.payment_service.dto.request.CinemaRevenueField;
 import com.cinema.payment_service.dto.request.CinemaRevenueReportRequest;
 import com.cinema.payment_service.dto.request.CreatePaymentSessionRequest;
 import com.cinema.payment_service.dto.request.FilmRevenueField;
 import com.cinema.payment_service.dto.request.FilmRevenueReportRequest;
-import com.cinema.payment_service.dto.momo.MomoIpnRequest;
 import com.cinema.payment_service.dto.response.CinemaRevenueReportResponse;
 import com.cinema.payment_service.dto.response.FilmRevenueReportResponse;
 import com.cinema.Enum.SuccessMessage;
@@ -35,14 +33,13 @@ import com.cinema.payment_service.services.PaymentSessionService;
 import com.cinema.payment_service.services.PaymentCustomerRankSettlementOutboxService;
 import com.cinema.payment_service.services.PaymentLoyaltyOutboxService;
 import com.cinema.payment_service.support.VnpayPaymentGateway;
-import com.cinema.payment_service.vnpay.VnpayReconciliationRepository;
-import com.cinema.payment_service.support.MomoPaymentGateway;
+import com.cinema.payment_service.repository.PaymentReconciliationRepository;
 import com.cinema.payment_service.messaging.PaymentSucceededOutboxRepository;
 import com.cinema.payment_service.support.PromotionEngine;
 import com.cinema.payment_service.support.PromotionQuote;
 import com.cinema.payment_service.support.RevenueReportSupport;
-import com.cinema.payment_service.vnpay.VnpayRefundOutboxEntry;
-import com.cinema.payment_service.vnpay.VnpayRefundOutboxRepository;
+import com.cinema.payment_service.entity.PaymentRefundOutboxEntry;
+import com.cinema.payment_service.repository.PaymentRefundOutboxRepository;
 import com.cinema.dto.request.DateRange;
 import com.cinema.dto.request.FilterField;
 import com.cinema.dto.request.PageRequest;
@@ -63,7 +60,6 @@ import org.mapstruct.factory.Mappers;
 
 import java.math.BigDecimal;
 import java.io.ByteArrayInputStream;
-import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -91,6 +87,75 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class PaymentSessionServiceImplTest {
+
+    @Mock
+    private com.cinema.payment_service.support.SepayPaymentGateway sepayPaymentGateway;
+
+    @Test
+    void completeRefundQueuesSepayByStoredMethodWithoutMarkingItRefunded() {
+        var transaction = buildPendingTransaction("CS0123456789ABCDEF01234567", BigDecimal.valueOf(200000));
+        transaction.setPaymentMethod("SEPAY");
+        transaction.setStatus(PaymentTransactionStatus.REFUND_PENDING);
+        when(paymentTransactionRepository.findFirstByBookingIdOrderByTimeCreatedDesc(transaction.getBookingId()))
+                .thenReturn(Optional.of(transaction));
+        when(sepayPaymentGateway.canRefund()).thenReturn(true);
+
+        var response = paymentSessionService.completeRefund(transaction.getBookingId());
+
+        assertEquals(SuccessMessage.PAYMENT_REFUND_REQUESTED.getMessage(), response.getMessage());
+        assertEquals(PaymentTransactionStatus.REFUND_PENDING, transaction.getStatus());
+        assertEquals(0, transaction.getAmount().compareTo(transaction.getRefundAmount()));
+        ArgumentCaptor<PaymentRefundOutboxEntry> job = ArgumentCaptor.forClass(PaymentRefundOutboxEntry.class);
+        verify(paymentRefundOutboxRepository).save(job.capture());
+        assertEquals("SEPAY", job.getValue().getPaymentMethod());
+    }
+
+    @Mock
+    private com.cinema.payment_service.support.PaymentGatewayRegistry paymentGatewayRegistry;
+
+    @Test
+    void sepayTransferRequiresExactAmountAndEnqueuesTicketConfirmationOnce() {
+        String reference = "CS0123456789ABCDEF01234567";
+        PaymentTransaction transaction = buildPendingTransaction(reference, BigDecimal.valueOf(200000));
+        transaction.setPaymentMethod("SEPAY");
+        LocalDateTime paidAt = transaction.getExpiresAt().minusSeconds(5);
+        when(paymentTransactionRepository.findBookingIdByOrderInvoiceNumber(reference))
+                .thenReturn(Optional.of(transaction.getBookingId()));
+        when(paymentTransactionRepository.findLockedByOrderInvoiceNumber(reference))
+                .thenReturn(Optional.of(transaction));
+        var shortTransfer = new com.cinema.payment_service.support.GatewayPaymentNotification(
+                "SEPAY", reference, "1", "SEPAY:1", BigDecimal.valueOf(199999), paidAt, true, null);
+        var exactTransfer = new com.cinema.payment_service.support.GatewayPaymentNotification(
+                "SEPAY", reference, "2", "SEPAY:2", BigDecimal.valueOf(200000), paidAt, true, null);
+
+        assertEquals("AMOUNT_MISMATCH", paymentSessionService.applyGatewayNotification(shortTransfer).name());
+        assertEquals(PaymentTransactionStatus.PENDING, transaction.getStatus());
+        assertEquals("RECORDED", paymentSessionService.applyGatewayNotification(exactTransfer).name());
+        assertEquals("ALREADY_PROCESSED", paymentSessionService.applyGatewayNotification(exactTransfer).name());
+        assertEquals(PaymentTransactionStatus.PAID, transaction.getStatus());
+        assertEquals("2", transaction.getProviderRef());
+        verify(paymentSucceededOutboxRepository, times(1)).save(any());
+    }
+
+    @Test
+    void lateSepayTransferIsTrackedForManualRefundWithoutTicketConfirmation() {
+        String reference = "CS0123456789ABCDEF01234567";
+        PaymentTransaction transaction = buildPendingTransaction(reference, BigDecimal.valueOf(200000));
+        transaction.setPaymentMethod("SEPAY");
+        when(paymentTransactionRepository.findBookingIdByOrderInvoiceNumber(reference))
+                .thenReturn(Optional.of(transaction.getBookingId()));
+        when(paymentTransactionRepository.findLockedByOrderInvoiceNumber(reference))
+                .thenReturn(Optional.of(transaction));
+        var transfer = new com.cinema.payment_service.support.GatewayPaymentNotification(
+                "SEPAY", reference, "1", "SEPAY:1", transaction.getAmount(),
+                transaction.getExpiresAt().plusSeconds(1), true, null);
+
+        assertEquals("RECORDED", paymentSessionService.applyGatewayNotification(transfer).name());
+        assertEquals(PaymentTransactionStatus.REFUND_PENDING, transaction.getStatus());
+        assertEquals("SEPAY_REFUND_REQUIRES_MANUAL_REVIEW", transaction.getFailureReason());
+        verify(paymentSucceededOutboxRepository, never()).save(any());
+        verify(paymentRefundOutboxRepository, never()).save(any());
+    }
 
     @Mock
     private VnpayPaymentGateway vnpayPaymentGateway;
@@ -150,7 +215,9 @@ class PaymentSessionServiceImplTest {
         assertEquals("00", paymentSessionService.handleVnpayIpn(fields).get("RspCode"));
         assertEquals(PaymentTransactionStatus.REFUND_PENDING, transaction.getStatus());
         assertEquals("PAYMENT_AFTER_RESERVATION_EXPIRY", transaction.getRefundReason());
-        verify(vnpayRefundOutboxRepository).save(any(VnpayRefundOutboxEntry.class));
+        ArgumentCaptor<PaymentRefundOutboxEntry> job = ArgumentCaptor.forClass(PaymentRefundOutboxEntry.class);
+        verify(paymentRefundOutboxRepository).save(job.capture());
+        assertEquals("VNPAY", job.getValue().getPaymentMethod());
         verify(vnpayPaymentGateway, never()).refund(any(), any(), any(), any());
         verifyNoInteractions(paymentSucceededOutboxRepository);
     }
@@ -165,7 +232,7 @@ class PaymentSessionServiceImplTest {
     private PaymentTransactionRepository paymentTransactionRepository;
 
     @Mock
-    private VnpayRefundOutboxRepository vnpayRefundOutboxRepository;
+    private PaymentRefundOutboxRepository paymentRefundOutboxRepository;
 
     @Mock
     private PaymentTransactionRepositoryImpl paymentTransactionRepositoryImpl;
@@ -187,12 +254,6 @@ class PaymentSessionServiceImplTest {
 
     @Mock
     private UserGrpcClient userGrpcClient;
-
-    @Mock
-    private MomoGatewayProperties momoGatewayProperties;
-
-    @Mock
-    private MomoPaymentGateway momoPaymentGateway;
 
 
     @Mock
@@ -222,30 +283,23 @@ class PaymentSessionServiceImplTest {
     @BeforeEach
     void setUpUserRankDefaults() {
         var vnpayAdapter = new VnpayPaymentGateway(java.net.URI.create("https://sandbox.vnpayment.vn/paymentv2/vpcpay.html"),
-                "TEST", "test-secret", java.net.URI.create("https://example.test/booking/result"), org.mockito.Mockito.mock(VnpayReconciliationRepository.class));
+                "TEST", "test-secret", java.net.URI.create("https://example.test/booking/result"), org.mockito.Mockito.mock(PaymentReconciliationRepository.class));
         lenient().when(vnpayPaymentGateway.decodeNotification(any()))
                 .thenAnswer(invocation -> vnpayAdapter.decodeNotification(invocation.getArgument(0)));
         lenient().when(vnpayPaymentGateway.acknowledge(any()))
                 .thenAnswer(invocation -> vnpayAdapter.acknowledge(invocation.getArgument(0)));
-        lenient().when(momoPaymentGateway.decodeNotification(any()))
-                .thenAnswer(invocation -> new MomoPaymentGateway(momoGatewayProperties, null)
-                        .decodeNotification(invocation.getArgument(0)));
-        lenient().when(momoPaymentGateway.verifyNotification(any()))
-                .thenAnswer(invocation -> new MomoPaymentGateway(momoGatewayProperties, null)
-                        .verifyNotification(invocation.getArgument(0)));
         lenient().when(vnpayPaymentGateway.paymentMethod()).thenReturn("VNPAY");
+        lenient().when(sepayPaymentGateway.paymentMethod()).thenReturn("SEPAY");
+        var registry = new com.cinema.payment_service.support.PaymentGatewayRegistry(
+                List.of(vnpayPaymentGateway, sepayPaymentGateway), "VNPAY");
+        lenient().when(paymentGatewayRegistry.resolve(org.mockito.ArgumentMatchers.nullable(String.class)))
+                .thenAnswer(invocation -> registry.resolve(invocation.getArgument(0)));
+        lenient().when(vnpayPaymentGateway.createOrderReference(any(), org.mockito.ArgumentMatchers.nullable(UUID.class)))
+                .thenAnswer(invocation -> vnpayAdapter.createOrderReference(invocation.getArgument(0), invocation.getArgument(1)));
+        lenient().when(sepayPaymentGateway.createOrderReference(any(), org.mockito.ArgumentMatchers.nullable(UUID.class)))
+                .thenCallRealMethod();
         lenient().when(userGrpcClient.getUserBasicById(any(UUID.class)))
                 .thenAnswer(invocation -> defaultUserBasicInfo(invocation.getArgument(0)));
-    }
-
-    @Test
-    void momoGatewayVerifiesNotificationWithItsOwnProperties() {
-        when(momoGatewayProperties.getAccessKey()).thenReturn("access-key");
-        when(momoGatewayProperties.getSecretKey()).thenReturn("secret-key");
-        var gateway = new MomoPaymentGateway(momoGatewayProperties, null);
-        var callback = buildSignedMomoRequest("PAY-TEST", 200000L, 0, "Successful.", 123456789L);
-        assertTrue(gateway.verifyNotification(callback));
-        assertTrue(!gateway.verifyNotification(null));
     }
 
     private UserGrpcClient.UserBasicInfo defaultUserBasicInfo(UUID userId) {
@@ -262,7 +316,11 @@ class PaymentSessionServiceImplTest {
     }
 
     @Test
-    void createSession_shouldPersistFilmIdSnapshotFromBookingContext() {
+    void createSession_shouldDefaultToSepayAndPersistFilmIdSnapshot() {
+        var registry = new com.cinema.payment_service.support.PaymentGatewayRegistry(
+                List.of(vnpayPaymentGateway, sepayPaymentGateway), "SEPAY");
+        when(paymentGatewayRegistry.resolve(null)).thenReturn(registry.resolve(null));
+        assertThrows(BusinessException.class, () -> registry.resolve("VNPAY"));
         UUID bookingId = UUID.randomUUID();
         UUID showtimeId = UUID.randomUUID();
         UUID cinemaId = UUID.randomUUID();
@@ -292,12 +350,15 @@ class PaymentSessionServiceImplTest {
         when(bookingGrpcClient.getBookingPaymentContext(bookingId)).thenReturn(bookingContext);
         when(paymentTransactionRepository.findFirstByBookingIdOrderByTimeCreatedDesc(bookingId))
                 .thenReturn(Optional.empty());
-        stubSuccessfulCheckout();
+        when(sepayPaymentGateway.openCheckout(any(PaymentTransaction.class), any(), any()))
+                .thenReturn(CheckoutResponse.builder().payUrl("https://vietqr.app/img").build());
+        when(paymentTransactionRepository.saveAndFlush(any(PaymentTransaction.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
 
         CreatePaymentSessionRequest request = new CreatePaymentSessionRequest();
         request.setBookingId(bookingId);
         request.setIdempotencyKey(UUID.randomUUID());
-        String invoice = "PAY-" + bookingId + "-" + request.getIdempotencyKey();
+        String invoice = com.cinema.payment_service.support.SepayPaymentGateway.orderCode(bookingId, request.getIdempotencyKey());
         ActionMessageResponse response = paymentSessionService.createSession(request, userId, HeaderNames.ROLE_CUSTOMER);
         ArgumentCaptor<PaymentTransaction> transactionCaptor = ArgumentCaptor.forClass(PaymentTransaction.class);
         verify(paymentTransactionRepository).saveAndFlush(transactionCaptor.capture());
@@ -305,7 +366,7 @@ class PaymentSessionServiceImplTest {
                 .thenReturn(Optional.of(transactionCaptor.getValue()));
         ActionMessageResponse repeated = paymentSessionService.createSession(request, userId, HeaderNames.ROLE_CUSTOMER);
         assertEquals(response.getMessage(), repeated.getMessage());
-        verify(vnpayPaymentGateway).openCheckout(any(PaymentTransaction.class), any(), any());
+        verify(sepayPaymentGateway).openCheckout(any(PaymentTransaction.class), any(), any());
 
         request.setLoyaltyPointsUsed(2000L);
         BusinessException conflict = assertThrows(BusinessException.class,
@@ -313,15 +374,17 @@ class PaymentSessionServiceImplTest {
         assertEquals(ErrorCode.BAD_REQUEST, conflict.getErrorCode());
 
         verify(paymentTransactionRepository).saveAndFlush(any(PaymentTransaction.class));
-        InOrder inOrder = inOrder(paymentTransactionRepository, vnpayPaymentGateway);
-        inOrder.verify(vnpayPaymentGateway).openCheckout(any(PaymentTransaction.class), any(), any());
+        InOrder inOrder = inOrder(paymentTransactionRepository, sepayPaymentGateway);
+        inOrder.verify(sepayPaymentGateway).openCheckout(any(PaymentTransaction.class), any(), any());
         inOrder.verify(paymentTransactionRepository).saveAndFlush(any(PaymentTransaction.class));
 
         PaymentTransaction saved = transactionCaptor.getValue();
         assertNotNull(response);
         assertEquals(SuccessMessage.PAYMENT_SESSION_CREATED.getMessage(), response.getMessage());
         assertEquals(filmId, saved.getFilmId());
-        assertEquals("https://sandbox.vnpayment.vn/paymentv2/vpcpay.html", saved.getPayUrl());
+        assertEquals("SEPAY", saved.getPaymentMethod());
+        assertEquals("https://vietqr.app/img", saved.getPayUrl());
+        verify(vnpayPaymentGateway, never()).openCheckout(any(), any(), any());
         assertNull(saved.getResponsePayloadJson());
         verify(bookingGrpcClient).upsertBookingPromotionSnapshot(
                 bookingId,
@@ -381,6 +444,7 @@ class PaymentSessionServiceImplTest {
                         promotionId));
 
         CreatePaymentSessionRequest request = new CreatePaymentSessionRequest();
+        request.setPaymentMethod("VNPAY");
         request.setBookingId(bookingId);
         request.setPromotionCode("CINEMASTAR10");
 
@@ -458,6 +522,7 @@ class PaymentSessionServiceImplTest {
                         promotionId));
 
         CreatePaymentSessionRequest request = new CreatePaymentSessionRequest();
+        request.setPaymentMethod("VNPAY");
         request.setBookingId(bookingId);
         request.setPromotionId(promotionId);
 
@@ -526,6 +591,7 @@ class PaymentSessionServiceImplTest {
         stubSuccessfulCheckout();
 
         CreatePaymentSessionRequest request = new CreatePaymentSessionRequest();
+        request.setPaymentMethod("VNPAY");
         request.setBookingId(bookingId);
         request.setLoyaltyPointsUsed(20000L);
 
@@ -589,6 +655,7 @@ class PaymentSessionServiceImplTest {
         stubSuccessfulCheckout();
 
         CreatePaymentSessionRequest request = new CreatePaymentSessionRequest();
+        request.setPaymentMethod("VNPAY");
         request.setBookingId(bookingId);
 
         ActionMessageResponse response = paymentSessionService.createSession(request, userId, HeaderNames.ROLE_CUSTOMER);
@@ -646,6 +713,7 @@ class PaymentSessionServiceImplTest {
                         BigDecimal.ONE));
 
         CreatePaymentSessionRequest request = new CreatePaymentSessionRequest();
+        request.setPaymentMethod("VNPAY");
         request.setBookingId(bookingId);
         request.setLoyaltyPointsUsed(20000L);
 
@@ -680,6 +748,7 @@ class PaymentSessionServiceImplTest {
                 .thenReturn(List.of(buildTransactionPromotion(latest.getId(), promotionId, "OLD-CODE")));
 
         CreatePaymentSessionRequest request = new CreatePaymentSessionRequest();
+        request.setPaymentMethod("VNPAY");
         request.setBookingId(bookingId);
         request.setPromotionId(promotionId);
 
@@ -708,6 +777,7 @@ class PaymentSessionServiceImplTest {
         when(bookingGrpcClient.getBookingPaymentContext(bookingId)).thenReturn(bookingContext);
 
         CreatePaymentSessionRequest request = new CreatePaymentSessionRequest();
+        request.setPaymentMethod("VNPAY");
         request.setBookingId(bookingId);
 
         BusinessException exception = assertThrows(BusinessException.class,
@@ -735,6 +805,7 @@ class PaymentSessionServiceImplTest {
                 .thenReturn(List.of(new CinemaGrpcClient.CinemaSummary(cinemaId, "Cinema 1")));
 
         CreatePaymentSessionRequest request = new CreatePaymentSessionRequest();
+        request.setPaymentMethod("VNPAY");
         request.setBookingId(bookingId);
 
         ActionMessageResponse response = paymentSessionService.createSession(request, requesterId, HeaderNames.ROLE_STAFF);
@@ -764,6 +835,7 @@ class PaymentSessionServiceImplTest {
                 .thenReturn(List.of(new CinemaGrpcClient.CinemaSummary(assignedCinemaId, "Cinema 2")));
 
         CreatePaymentSessionRequest request = new CreatePaymentSessionRequest();
+        request.setPaymentMethod("VNPAY");
         request.setBookingId(bookingId);
 
         BusinessException exception = assertThrows(BusinessException.class,
@@ -791,6 +863,7 @@ class PaymentSessionServiceImplTest {
                 .thenReturn(List.of(new CinemaGrpcClient.CinemaSummary(cinemaId, "Cinema 1")));
 
         CreatePaymentSessionRequest request = new CreatePaymentSessionRequest();
+        request.setPaymentMethod("VNPAY");
         request.setBookingId(bookingId);
 
         ActionMessageResponse response = paymentSessionService.createSession(request, requesterId, HeaderNames.ROLE_MANAGER);
@@ -819,6 +892,7 @@ class PaymentSessionServiceImplTest {
                 .thenReturn(Optional.of(buildReusableTransaction(bookingId, UUID.randomUUID())));
 
         CreatePaymentSessionRequest request = new CreatePaymentSessionRequest();
+        request.setPaymentMethod("VNPAY");
         request.setBookingId(bookingId);
 
         ActionMessageResponse response = paymentSessionService.createSession(request, requesterId, HeaderNames.ROLE_ADMIN);
@@ -840,7 +914,7 @@ class PaymentSessionServiceImplTest {
         PaymentTransaction transaction = buildReusableTransaction(bookingId, ownerId);
         transaction.setCinemaId(cinemaId);
         transaction.setStatus(PaymentTransactionStatus.PENDING);
-        transaction.setResponsePayloadJson("{\"qrCodeUrl\":\"https://momo.example.com/qr\"}");
+        transaction.setResponsePayloadJson("{\"qrCodeUrl\":\"https://checkout.example.com/qr\"}");
 
         when(paymentTransactionRepository.findFirstByBookingIdOrderByTimeCreatedDesc(bookingId))
                 .thenReturn(Optional.of(transaction));
@@ -851,7 +925,7 @@ class PaymentSessionServiceImplTest {
 
         assertNotNull(response);
         assertEquals(bookingId, response.getBookingId());
-        assertEquals("https://momo.example.com/qr", response.getQrCodeUrl());
+        assertEquals("https://checkout.example.com/qr", response.getQrCodeUrl());
         assertNull(response.getCompletedByUserId());
         assertNull(response.getCompletedByRole());
         verifyNoInteractions(bookingGrpcClient);
@@ -1736,47 +1810,6 @@ class PaymentSessionServiceImplTest {
     }
 
     @Test
-    void handleMomoReturn_shouldMarkPaidAndConfirmBooking() {
-        String orderId = "PAY-" + UUID.randomUUID();
-        PaymentTransaction transaction = buildPendingTransaction(orderId, BigDecimal.valueOf(200000));
-        transaction.setLoyaltyPointsUsed(20000L);
-        transaction.setLoyaltyPointsEarned(180L);
-        MomoIpnRequest request = buildSignedMomoRequest(orderId, 200000L, 0, "Successful.", 123456789L);
-
-        when(momoGatewayProperties.getAccessKey()).thenReturn("access-key");
-        when(momoGatewayProperties.getSecretKey()).thenReturn("secret-key");
-        when(paymentTransactionRepository.findBookingIdByOrderInvoiceNumber(orderId))
-                .thenReturn(Optional.of(transaction.getBookingId()));
-        when(paymentTransactionRepository.findLockedByOrderInvoiceNumber(orderId)).thenReturn(Optional.of(transaction));
-        PaymentSessionService.WebhookProcessingResult result = paymentSessionService.handleMomoReturn(request);
-
-        assertEquals(org.springframework.http.HttpStatus.NO_CONTENT, result.status());
-        assertEquals(PaymentTransactionStatus.PAID, transaction.getStatus());
-        assertEquals("123456789", transaction.getProviderRef());
-        verify(paymentSucceededOutboxRepository).save(any());
-    }
-
-    @Test
-    void handleMomoReturn_shouldIgnoreDuplicateEvent() {
-        String orderId = "PAY-" + UUID.randomUUID();
-        PaymentTransaction transaction = buildPendingTransaction(orderId, BigDecimal.valueOf(150000));
-        MomoIpnRequest request = buildSignedMomoRequest(orderId, 150000L, 0, "Successful.", 333444555L);
-
-        when(momoGatewayProperties.getAccessKey()).thenReturn("access-key");
-        when(momoGatewayProperties.getSecretKey()).thenReturn("secret-key");
-        when(paymentTransactionRepository.findBookingIdByOrderInvoiceNumber(orderId))
-                .thenReturn(Optional.of(transaction.getBookingId()));
-        when(paymentTransactionRepository.findLockedByOrderInvoiceNumber(orderId)).thenReturn(Optional.of(transaction));
-
-        PaymentSessionService.WebhookProcessingResult first = paymentSessionService.handleMomoReturn(request);
-        PaymentSessionService.WebhookProcessingResult second = paymentSessionService.handleMomoReturn(request);
-
-        assertEquals(org.springframework.http.HttpStatus.NO_CONTENT, first.status());
-        assertEquals(org.springframework.http.HttpStatus.NO_CONTENT, second.status());
-        verify(paymentSucceededOutboxRepository, times(1)).save(any());
-    }
-
-    @Test
     void completeSession_shouldRejectWhenPromotionAlreadyUsedByUser() {
         UUID bookingId = UUID.randomUUID();
         UUID userId = UUID.randomUUID();
@@ -1808,7 +1841,7 @@ class PaymentSessionServiceImplTest {
     }
 
     @Test
-    void handleMomoReturn_shouldRejectWhenPromotionUsageLimitReached() {
+    void sepayTransferWithExhaustedPromotionShouldStillRecordReceipt() {
         UUID promotionId = UUID.randomUUID();
         PaymentTransaction transaction = buildPendingTransaction("PAY-" + UUID.randomUUID(), BigDecimal.valueOf(200000));
         transaction.setPromotionCode("LIMITED");
@@ -1817,10 +1850,11 @@ class PaymentSessionServiceImplTest {
         PaymentTransactionPromotion snapshot = buildTransactionPromotion(transaction.getId(), promotionId, "LIMITED");
         Promotion promotion = buildPromotion(promotionId, "LIMITED");
         promotion.setMaxUsageCount(1);
-        MomoIpnRequest request = buildSignedMomoRequest(transaction.getOrderInvoiceNumber(), 200000L, 0, "Successful.", 123456789L);
+        transaction.setPaymentMethod("SEPAY");
+        var notice = new com.cinema.payment_service.support.GatewayPaymentNotification(
+                "SEPAY", transaction.getOrderInvoiceNumber(), "123", "SEPAY:123", transaction.getAmount(),
+                transaction.getExpiresAt().minusSeconds(1), true, null);
 
-        when(momoGatewayProperties.getAccessKey()).thenReturn("access-key");
-        when(momoGatewayProperties.getSecretKey()).thenReturn("secret-key");
         when(paymentTransactionRepository.findBookingIdByOrderInvoiceNumber(transaction.getOrderInvoiceNumber()))
                 .thenReturn(Optional.of(transaction.getBookingId()));
         when(paymentTransactionRepository.findLockedByOrderInvoiceNumber(transaction.getOrderInvoiceNumber()))
@@ -1830,9 +1864,7 @@ class PaymentSessionServiceImplTest {
         when(promotionRepository.findByIdForUpdate(promotionId)).thenReturn(Optional.of(promotion));
         when(paymentTransactionPromotionRepository.countReachedPaidUsageByPromotionId(promotionId)).thenReturn(1L);
 
-        PaymentSessionService.WebhookProcessingResult result = paymentSessionService.handleMomoReturn(request);
-
-        assertEquals(org.springframework.http.HttpStatus.NO_CONTENT, result.status());
+        assertEquals("RECORDED", paymentSessionService.applyGatewayNotification(notice).name());
         assertEquals(PaymentTransactionStatus.PAID, transaction.getStatus());
         verify(paymentSucceededOutboxRepository).save(any());
     }
@@ -1847,65 +1879,11 @@ class PaymentSessionServiceImplTest {
         transaction.setUserId(UUID.randomUUID());
         transaction.setAmount(amount.setScale(0));
         transaction.setCurrency("VND");
-        transaction.setPaymentMethod("MOMO_QR");
+        transaction.setPaymentMethod("CASH");
         transaction.setOrderInvoiceNumber(orderId);
         transaction.setStatus(PaymentTransactionStatus.PENDING);
         transaction.setExpiresAt(LocalDateTime.now().plusMinutes(15));
         return transaction;
-    }
-
-    private MomoIpnRequest buildSignedMomoRequest(String orderId, Long amount, Integer resultCode, String message, Long transId) {
-        String requestId = orderId;
-        String orderInfo = "CinemaStar booking test";
-        String orderType = "momo_wallet";
-        String partnerCode = "MOMO";
-        String payType = "qr";
-        String extraData = "";
-        long responseTime = System.currentTimeMillis();
-        String signatureBase = String.join("&",
-                "accessKey=access-key",
-                "amount=" + amount,
-                "extraData=" + extraData,
-                "message=" + message,
-                "orderId=" + orderId,
-                "orderInfo=" + orderInfo,
-                "orderType=" + orderType,
-                "partnerCode=" + partnerCode,
-                "payType=" + payType,
-                "requestId=" + requestId,
-                "responseTime=" + responseTime,
-                "resultCode=" + resultCode,
-                "transId=" + transId);
-        String signature = hmacSha256Hex(signatureBase, "secret-key");
-        return new MomoIpnRequest(
-                partnerCode,
-                orderId,
-                requestId,
-                amount,
-                orderInfo,
-                orderType,
-                transId,
-                resultCode,
-                message,
-                payType,
-                responseTime,
-                extraData,
-                signature);
-    }
-
-    private String hmacSha256Hex(String value, String secretKey) {
-        try {
-            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
-            mac.init(new javax.crypto.spec.SecretKeySpec(secretKey.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-            byte[] digest = mac.doFinal(value.getBytes(StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder(digest.length * 2);
-            for (byte b : digest) {
-                hex.append(String.format("%02x", b));
-            }
-            return hex.toString();
-        } catch (Exception ex) {
-            throw new RuntimeException(ex);
-        }
     }
 
     private PaymentTransaction buildTransaction(
@@ -1930,9 +1908,9 @@ class PaymentSessionServiceImplTest {
         transaction.setTicketSubtotalSnapshot(amount);
         transaction.setProductSubtotalSnapshot(BigDecimal.ZERO);
         transaction.setCurrency("VND");
-        transaction.setPaymentMethod("MOMO_QR");
+        transaction.setPaymentMethod("CASH");
         transaction.setOrderInvoiceNumber("INV-" + UUID.randomUUID());
-        transaction.setPayUrl("https://momo.example.com/pay");
+        transaction.setPayUrl("https://checkout.example.com/pay");
         transaction.setCheckoutPayloadJson("{}");
         transaction.setStatus(status);
         transaction.setExpiresAt(LocalDateTime.now().plusHours(1));
@@ -2004,7 +1982,7 @@ class PaymentSessionServiceImplTest {
         transaction.setTicketSubtotalSnapshot(BigDecimal.valueOf(150000).setScale(0));
         transaction.setProductSubtotalSnapshot(BigDecimal.valueOf(30000).setScale(0));
         transaction.setCurrency("VND");
-        transaction.setPaymentMethod("MOMO_QR");
+        transaction.setPaymentMethod("CASH");
         transaction.setOrderInvoiceNumber("INV-" + UUID.randomUUID());
         transaction.setStatus(PaymentTransactionStatus.PAID);
         transaction.setExpiresAt(LocalDateTime.now().plusMinutes(15));

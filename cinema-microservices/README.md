@@ -146,7 +146,7 @@ Secrets cần cấu hình trên GitHub:
 Trên VPS, cần có sẵn:
 
 - Docker và Docker Compose
-- file env production chứa các biến như `JWT_SECRET`, `GOOGLE_CLIENT_IDS`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `VIETQR_API_KEY`, `MOMO_SECRET_KEY`, ...
+- file env production chứa các biến như `JWT_SECRET`, `GOOGLE_CLIENT_IDS`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `VIETQR_API_KEY`, `VNPAY_HASH_SECRET`, ...
 - repo đã được clone tại `VPS_APP_DIR`, trên nhánh `main`, không có thay đổi chưa commit; GitHub Actions sẽ chạy `git pull --ff-only`
 - các biến ứng dụng và secret production phải được giữ trong `.env` trên VPS; workflow chỉ truyền `IMAGE_REPO` và `IMAGE_TAG` cho lệnh Compose
 - Cloudflare Access SSH app phải có policy `Service Auth` cho service token dùng bởi GitHub Actions
@@ -162,7 +162,7 @@ Trên VPS, cần có sẵn:
 - `Cinema`: quản lý rạp, tọa độ, giờ mở/đóng cửa và staff mapping theo rạp.
 - `Hall`: quản lý phòng chiếu và sơ đồ ghế.
 - `Booking`: giữ chỗ ghế, booking và sản phẩm đi kèm.
-- `Payment`: tạo session thanh toán, xử lý webhook MoMo, đối soát cơ bản.
+- `Payment`: tạo session thanh toán, nhận thông báo VNPay và SePay, đối soát giao dịch.
 - `Email`: gửi thông báo bất đồng bộ.
 
 ## Câu Hỏi Thường Gặp
@@ -287,3 +287,25 @@ Nếu bạn là developer hoặc AI agent cần tài liệu kỹ thuật chi ti�
 - Microservices: kiến trúc tách hệ thống thành nhiều dịch vụ nhỏ theo domain.
 - UAT: kiểm thử chấp nhận người dùng trước khi triển khai thực tế.
 
+
+## Thanh toán SePay qua VietQR
+
+Checkout tạo phiên qua `POST /api/payments/sessions`. Đặt `PAYMENT_METHOD=SEPAY` hoặc `PAYMENT_METHOD=VNPAY` cho payment-service rồi khởi động lại service để chọn cổng duy nhất cho phiên mới. Mặc định là `SEPAY`. Frontend dùng cổng backend đã chọn. Nếu client gửi `paymentMethod`, mã phải khớp cấu hình backend. Giao dịch đã tạo dùng phương thức đã lưu để nhận kết quả, đối soát và hoàn tiền.
+
+1. Cấu hình biến môi trường của `payment-service`: `SEPAY_BANK` là tên ngắn ngân hàng dùng để tạo VietQR, `SEPAY_ACCOUNT` là số tài khoản nhận (giữ nguyên số 0 ở đầu), và `SEPAY_WEBHOOK_API_KEY` là khóa webhook. Compose production đọc các biến này từ môi trường triển khai. Cả ba biến cần có giá trị để tạo VietQR.
+2. Trong SePay, bật nhận diện mã thanh toán. Tạo cấu trúc tiền tố `CS`, hậu tố đúng 24 ký tự, loại **Số và chữ**. VietQR dùng mã này làm nội dung chuyển khoản.
+3. Tạo webhook cho sự kiện **Có tiền vào** của tài khoản nhận. Dùng URL `https://<api-domain>/api/payments/webhooks`, nội dung JSON và xác thực **API Key**. Chọn khóa trùng với `SEPAY_WEBHOOK_API_KEY` và bật gửi lại khi máy chủ trả lỗi. Envoy chuyển đúng phương thức POST đến payment-service, nơi kiểm tra header `Authorization: Apikey <key>`.
+4. Kiểm tra bằng một đơn SePay đang giữ ghế. Mô phỏng giao dịch đến đúng tài khoản, nhập mã `CS…` và đúng số tiền. Webhook trả HTTP 201 và màn kết quả tự cập nhật sau khi booking-service xác nhận vé. Gửi lại cùng giao dịch để kiểm tra xác nhận chỉ xảy ra một lần.
+
+### Đối soát và hoàn tiền
+
+- Đặt `SEPAY_API_TOKEN` và `SEPAY_BANK_ACCOUNT_ID` (UUID tài khoản trong API v2) để đối soát các phiên chưa thu tiền trong vòng 24 giờ kể từ lúc tạo phiên. Đặt `SEPAY_SANDBOX=true` khi dùng token Test mode. Hệ thống chỉ tự xử lý khi tìm được đúng một khoản tiền vào khớp tài khoản, mã đơn và số tiền. Các trường hợp có giao dịch nhưng không khớp hoặc có nhiều khoản khớp được ghi log để đối soát.
+- Bật `SEPAY_REFUNDS_ENABLED=true` khi tài khoản VietinBank doanh nghiệp đã được SePay mở quyền hoàn tiền. Khoản đến muộn, từ phiên đã bị thay thế hoặc thu trên một phiên khác sau khi đơn đã được thanh toán sẽ được đưa vào hàng đợi hoàn. Khi cấu hình hoàn tiền tự động tắt, các khoản này chờ xử lý thủ công.
+- Khách gửi yêu cầu qua `POST /api/payments/sessions/{bookingId}/refund`. Admin duyệt hoàn qua `POST /api/payments/sessions/{bookingId}/refund/complete`. HTTP 202 xác nhận yêu cầu đã được nhận. Chỉ trạng thái `succeeded` từ SePay mới cập nhật phiên sang `REFUNDED`. Tra mã hoàn tiền trong bảng hàng đợi chung `payment_refund_outbox` để xử lý các lệnh cần đối soát thủ công.
+- Hai cổng dùng chung bảng đối soát `payment_reconciliation` và bảng chờ hoàn tiền `payment_refund_outbox`. Phiên bản mới đổi tên bảng VNPay cũ tại chỗ để giữ dữ liệu. Khi khởi động, phiên bản mới sao chép các lệnh từ `sepay_refund_outbox` nếu bảng đó tồn tại. Dừng phiên bản payment-service cũ trước khi nâng cấp vì worker mới sử dụng tên bảng chung.
+- Múi giờ của payment-service và booking-service cần là giờ Việt Nam, như cấu hình Compose production.
+
+- [Cấu trúc mã thanh toán SePay](https://developer.sepay.vn/vi/sepay-webhooks/cau-hinh-ma-thanh-toan)
+- [Cấu hình webhook SePay](https://developer.sepay.vn/vi/sepay-webhooks/tao-webhook)
+- [Đối soát giao dịch SePay](https://developer.sepay.vn/en/sepay-webhooks/doi-soat-giao-dich)
+- [API hoàn tiền SePay](https://developer.sepay.vn/vi/sepay-api/v2/hoan-tien/hoan-tien-giao-dich)

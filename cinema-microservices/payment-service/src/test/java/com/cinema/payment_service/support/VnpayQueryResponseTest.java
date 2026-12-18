@@ -1,6 +1,6 @@
 package com.cinema.payment_service.support;
 
-import com.cinema.payment_service.vnpay.VnpayReconciliationRepository;
+import com.cinema.payment_service.repository.PaymentReconciliationRepository;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
@@ -16,7 +16,7 @@ class VnpayQueryResponseTest {
     private static final String SECRET = "local-test-secret";
     private final VnpayPaymentGateway gateway = new VnpayPaymentGateway(
             URI.create("https://example.com/payment"), "TERMINAL", SECRET, URI.create("https://example.com/return"),
-            mock(VnpayReconciliationRepository.class));
+            mock(PaymentReconciliationRepository.class));
 
     @Test
     void verifiesPaidAndFailedResponsesAndRejectsAlteredAmounts() {

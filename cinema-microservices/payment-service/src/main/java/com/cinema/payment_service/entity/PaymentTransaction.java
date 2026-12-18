@@ -66,6 +66,18 @@ public class PaymentTransaction {
     @Column(name = "provider_ref", length = 120)
     private String providerRef;
 
+    @Column(name = "sepay_bank_reference", length = 120)
+    private String sepayBankReference;
+
+    @Column(name = "sepay_transaction_id")
+    private UUID sepayTransactionId;
+
+    @Column(name = "sepay_unapplied_transfer")
+    private Boolean sepayUnappliedTransfer;
+
+    @Column(name = "sepay_next_check_at")
+    private LocalDateTime sepayNextCheckAt;
+
     @Column(name = "completed_by_user_id", columnDefinition = "uuid")
     private UUID completedByUserId;
 

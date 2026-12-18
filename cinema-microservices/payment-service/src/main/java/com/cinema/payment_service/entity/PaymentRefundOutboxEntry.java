@@ -1,6 +1,5 @@
-package com.cinema.payment_service.vnpay;
+package com.cinema.payment_service.entity;
 
-import com.cinema.payment_service.entity.PaymentTransaction;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
@@ -14,16 +13,19 @@ import java.time.Instant;
 import java.util.UUID;
 
 @Entity
-@Table(name = "vnpay_refund_outbox", indexes =
-        @Index(name = "idx_vnpay_refund_due", columnList = "status,next_attempt_at"))
+@Table(name = "payment_refund_outbox", indexes =
+        @Index(name = "idx_payment_refund_due", columnList = "payment_method,status,next_attempt_at"))
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
-public class VnpayRefundOutboxEntry {
+public class PaymentRefundOutboxEntry {
     @Id
     private UUID id;
 
     @Column(name = "payment_transaction_id", nullable = false, unique = true)
     private UUID paymentTransactionId;
+
+    @Column(name = "payment_method", length = 40, updatable = false)
+    private String paymentMethod;
 
     @Column(name = "booking_id", nullable = false)
     private UUID bookingId;
@@ -40,16 +42,16 @@ public class VnpayRefundOutboxEntry {
     @Column(name = "consecutive_errors", nullable = false)
     private int consecutiveErrors;
 
-    @Column(name = "next_attempt_at", nullable = false)
+    @Column(name = "next_attempt_at")
     private Instant nextAttemptAt;
 
-    @Column(name = "refund_provider_reference", length = 32)
+    @Column(name = "refund_provider_reference", length = 120)
     private String refundProviderReference;
 
     @Column(name = "last_response_code", length = 8)
     private String lastResponseCode;
 
-    @Column(name = "last_transaction_status", length = 8)
+    @Column(name = "last_transaction_status", length = 20)
     private String lastTransactionStatus;
 
     @Column(name = "last_error", columnDefinition = "text")
@@ -60,9 +62,10 @@ public class VnpayRefundOutboxEntry {
 
     private Instant completedAt;
 
-    public VnpayRefundOutboxEntry(PaymentTransaction transaction, String reason, Instant now) {
+    public PaymentRefundOutboxEntry(PaymentTransaction transaction, String reason, Instant now) {
         id = transaction.getId();
         paymentTransactionId = transaction.getId();
+        paymentMethod = transaction.getPaymentMethod();
         bookingId = transaction.getBookingId();
         this.reason = reason;
         status = "PENDING";
@@ -98,7 +101,7 @@ public class VnpayRefundOutboxEntry {
     }
 
     public void retry(Instant nextAttempt, String error) {
-        status = "QUERY".equals(claimedAction) ? "WAITING" : "PENDING";
+        status = isAwaitingRefundStatus() ? "WAITING" : "PENDING";
         nextAttemptAt = nextAttempt;
         lastError = error;
         claimedAction = null;

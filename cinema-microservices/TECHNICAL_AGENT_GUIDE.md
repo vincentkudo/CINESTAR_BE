@@ -101,7 +101,6 @@
 - `POST/PUT /api/promotions` giờ chỉ nhận `minCustomerRankId` cho rule khách hàng; `minCustomerLifetimeAmount` đã bị xoá khỏi entity/request/response và DB cần drop cột tương ứng để schema khớp model mới.
 - `GET /api/bookings/{id}/checkout-context` giờ có trace log `CHECKOUT_CONTEXT_*` ở booking-service và `PAYMENT_SESSION_GRPC_*` ở payment-service để soi đúng điểm lỗi khi checkout-context trả `9502`; booking-service cũng log riêng cinema/hall/showtime lookup để biết call nào bị rớt.
 - `compose.prod.yaml` của `booking-service` đã bổ sung `PAYMENT_GRPC_HOST=payment-service` và `PAYMENT_GRPC_PORT=9198`; thiếu 2 biến này thì container booking-service sẽ fallback về `localhost:9198` và checkout-context dễ gọi nhầm vào chính nó thay vì payment-service.
-- `payment-service` `PaymentPublicController` đã nhận thêm alias GET `/api/payments/public/result` để khớp route Envoy cũ, còn `envoy.local.yaml` và `envoy.prod.yaml` đã whitelist thêm exact path `/api/payments/public/payment/result` và rewrite alias `/payment/result` / `/ipn` về đúng backend path public.
 - `user-service` đã thêm RPC mới trong `common-lib/src/main/proto/user_internal.proto` và implement trong `UserInternalGrpcService` để trả rank snapshot theo UUID.
 - Files touched: `common-lib/src/main/proto/user_internal.proto`, `user-service/src/main/java/com/cinema/user_service/grpc/UserInternalGrpcService.java`, `user-service/src/test/java/com/cinema/user_service/grpc/UserInternalGrpcServiceTest.java`, `payment-service/src/main/java/com/cinema/payment_service/entity/Promotion.java`, `payment-service/src/main/java/com/cinema/payment_service/dto/request/PromotionUpsertRequest.java`, `payment-service/src/main/java/com/cinema/payment_service/dto/response/PromotionResponse.java`, `payment-service/src/main/java/com/cinema/payment_service/dto/response/CustomerRankSummaryResponse.java`, `payment-service/src/main/java/com/cinema/payment_service/dto/request/PromotionField.java`, `payment-service/src/main/java/com/cinema/payment_service/grpc/CustomerRankGrpcClient.java`, `payment-service/src/main/java/com/cinema/payment_service/mapper/PaymentMapper.java`, `payment-service/src/main/java/com/cinema/payment_service/services/impl/PromotionServiceImpl.java`, `payment-service/src/main/java/com/cinema/payment_service/support/PromotionEngine.java`, `payment-service/src/test/java/com/cinema/payment_service/support/PromotionEngineTest.java`, `payment-service/src/test/java/com/cinema/payment_service/services/impl/PromotionServiceImplTest.java`.
 - Reason: bạn muốn FE nhận được object rank đọc được ngay khi fetch promotion by id, không phải raw UUID khó map.
@@ -864,7 +863,7 @@ cinema-microservices/
 │       └── services/              # Xử lý gửi email bất đồng bộ qua Gmail SMTP (@EnableAsync)
 │
 ├── booking-service/               # 🎟️ Booking core service (seat lock + booking/product APIs + internal gRPC)
-├── payment-service/               # 💳 Payment service (session + MoMo webhook + VietQR bank catalog)
+├── payment-service/               # 💳 Payment service (session + VNPay IPN + SePay webhook + VietQR bank catalog)
 │
 ├── envoy/
 │   ├── envoy.local.yaml           # 🔀 Envoy local (route tới host.docker.internal)
@@ -1008,7 +1007,7 @@ Nhận job gửi mail bất đồng bộ từ **RabbitMQ** để giảm tải re
 | `QUERY` | `/api/payments/revenues/cinemas/search` | ✅ ADMIN/MGMT | Báo cáo doanh thu payment theo rạp, cho phép lọc `cinemaIds`, `filmIds`. |
 | `POST` | `/api/payments/revenues/cinemas/export` | ✅ ADMIN/MGMT | Xuất Excel báo cáo doanh thu payment theo rạp, hỗ trợ `selectedIds` theo `cinemaId`. |
 | `POST` | `/api/payments/promotions/preview` | ✅ Authenticated | Ước tính giảm giá từ promo code trước checkout. |
-| `POST` | `/api/payments/webhooks/momo` | ❌ Public | Nhận webhook từ MoMo, verify chữ ký IPN, idempotent theo event key. |
+| `POST` | `/api/payments/webhooks` | API key SePay | Nhận chuyển khoản vào, đối chiếu mã đơn và số tiền. |
 
 - `POST /api/payments/sessions` trả `payUrl` và `qrCodeUrl` trong `PaymentSessionResponse` để FE render QR thanh toán trực tiếp trên trang người dùng.
 - Scope hiện tại của `createSession` chỉ mở theo nghiệp vụ bán vé: customer chỉ tạo cho booking của mình, staff/manager tạo trong cinema được gán, admin có thể thao tác toàn quyền; các luồng `GET /sessions/{bookingId}` và `me/sessions/search` vẫn giữ scope cũ.
@@ -1268,7 +1267,7 @@ MAIL_PASSWORD=mat_khau_ung_dung_app_pass_cua_ban
 |---|---|---|
 | **Hall Service (Rạp & Ghế)** | ✅ Hoàn thành | Đã có sơ đồ rạp, phòng chiếu, layout ghế và route gateway đồng bộ. |
 | **Booking Core Service** | ✅ Hoàn thành | Xương sống đặt vé, giữ ghế Redis, booking/product APIs, gRPC nội bộ và rule tối đa 5 vé. |
-| **Payment Integration** | ✅ Hoàn thành core | Đã có session thanh toán, webhook MoMo, confirm booking qua gRPC, refund/promotion preview. |
+| **Payment Integration** | ✅ Hoàn thành core | Đã có session thanh toán, VNPay IPN, webhook SePay, xác nhận vé qua sự kiện, refund/promotion preview. |
 
 ### 🗓️ 02/04/2026 — Nâng cấp Phân trang (Offset Pagination)
 **Nội dung cập nhật:**

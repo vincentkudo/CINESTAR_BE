@@ -101,6 +101,7 @@ services:
   film-service:
     image: ${IMAGE_REPO}/film-service:${IMAGE_TAG:-dev}
     pull_policy: always
+    restart: unless-stopped
     environment:
       TZ: Asia/Ho_Chi_Minh
       JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Ho_Chi_Minh"
@@ -149,7 +150,7 @@ services:
       - postgres
       - redis
       - rabbitmq
-    mem_limit: 448m
+    mem_limit: 576m
 
   showtime-service:
     image: ${IMAGE_REPO}/showtime-service:${IMAGE_TAG:-dev}
@@ -291,14 +292,14 @@ services:
       VIETQR_API_KEY: ${VIETQR_API_KEY:?VIETQR_API_KEY is required}
       VIETQR_SECRET_KEY: ${VIETQR_SECRET_KEY:?VIETQR_SECRET_KEY is required}
       VIETQR_SYNC_CRON: ${VIETQR_SYNC_CRON:-0 0 3 1 * *}
-      MOMO_BASE_URL: ${MOMO_BASE_URL:-https://test-payment.momo.vn}
-      MOMO_PARTNER_CODE: ${MOMO_PARTNER_CODE:-}
-      MOMO_ACCESS_KEY: ${MOMO_ACCESS_KEY:-}
-      MOMO_SECRET_KEY: ${MOMO_SECRET_KEY:-}
-      MOMO_RETURN_URL: ${MOMO_RETURN_URL:-}
-      MOMO_IPN_URL: ${MOMO_IPN_URL:-}
-      MOMO_REQUEST_TYPE: ${MOMO_REQUEST_TYPE:-captureWallet}
-      MOMO_LANG: ${MOMO_LANG:-vi}
+      SEPAY_BANK: ${SEPAY_BANK:-}
+      PAYMENT_METHOD: ${PAYMENT_METHOD:-SEPAY}
+      SEPAY_ACCOUNT: ${SEPAY_ACCOUNT:-}
+      SEPAY_WEBHOOK_API_KEY: ${SEPAY_WEBHOOK_API_KEY:-}
+      SEPAY_API_TOKEN: ${SEPAY_API_TOKEN:-}
+      SEPAY_BANK_ACCOUNT_ID: ${SEPAY_BANK_ACCOUNT_ID:-}
+      SEPAY_SANDBOX: ${SEPAY_SANDBOX:-false}
+      SEPAY_REFUNDS_ENABLED: ${SEPAY_REFUNDS_ENABLED:-false}
       VNPAY_TMN_CODE: ${VNPAY_TMN_CODE:-}
       VNPAY_HASH_SECRET: ${VNPAY_HASH_SECRET:-}
       VNPAY_PAY_URL: ${VNPAY_PAY_URL:-https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}

@@ -109,7 +109,7 @@ class BookingInternalGrpcServiceTest {
                                 ConfirmBookingPaymentRequest.newBuilder()
                                                 .setBookingId(bookingId.toString())
                                                 .setTransactionAmount("270000")
-                                                .setPaymentMethod("MOMO_QR")
+                                                .setPaymentMethod("SEPAY")
                                                 .setProviderRef("provider-ref")
                                                 .setOrderInvoiceNumber("PAY-001")
                                                 .setLoyaltyPointsUsed(3000L)
@@ -142,7 +142,7 @@ class BookingInternalGrpcServiceTest {
                                 ConfirmBookingPaymentRequest.newBuilder()
                                                 .setBookingId(bookingId.toString())
                                                 .setTransactionAmount("300000")
-                                                .setPaymentMethod("MOMO_QR")
+                                                .setPaymentMethod("SEPAY")
                                                 .setProviderRef("provider-ref")
                                                 .setOrderInvoiceNumber("PAY-001")
                                                 .build(),
@@ -167,7 +167,7 @@ class BookingInternalGrpcServiceTest {
                                 ConfirmBookingPaymentRequest.newBuilder()
                                                 .setBookingId(bookingId.toString())
                                                 .setTransactionAmount("300000")
-                                                .setPaymentMethod("MOMO_QR")
+                                                .setPaymentMethod("SEPAY")
                                                 .setProviderRef("provider-ref")
                                                 .setOrderInvoiceNumber("PAY-002")
                                                 .build(),

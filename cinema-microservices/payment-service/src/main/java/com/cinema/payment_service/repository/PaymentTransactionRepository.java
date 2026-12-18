@@ -6,6 +6,7 @@ import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -39,8 +40,19 @@ public interface PaymentTransactionRepository extends JpaRepository<PaymentTrans
     @Query("select t.bookingId from PaymentTransaction t where t.orderInvoiceNumber = :orderInvoiceNumber")
     Optional<UUID> findBookingIdByOrderInvoiceNumber(String orderInvoiceNumber);
 
+    boolean existsByPaymentMethodAndWebhookEventKey(String paymentMethod, String webhookEventKey);
+
+    boolean existsByPaymentMethodAndSepayBankReferenceAndPaidAtAndAmount(
+            String paymentMethod, String sepayBankReference, LocalDateTime paidAt, java.math.BigDecimal amount);
+
+    @Query("""
+            select count(t) > 0 from PaymentTransaction t
+            where t.bookingId = :bookingId and t.id <> :id and t.status in :statuses
+            and coalesce(t.sepayUnappliedTransfer, false) = false
+            """)
     boolean existsByBookingIdAndIdNotAndStatusIn(
-            UUID bookingId, UUID id, Collection<PaymentTransactionStatus> statuses);
+            @Param("bookingId") UUID bookingId, @Param("id") UUID id,
+            @Param("statuses") Collection<PaymentTransactionStatus> statuses);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     List<PaymentTransaction> findAllByStatusAndExpiresAtBefore(PaymentTransactionStatus status,

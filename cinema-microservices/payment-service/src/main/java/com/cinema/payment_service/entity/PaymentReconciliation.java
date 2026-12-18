@@ -1,4 +1,4 @@
-package com.cinema.payment_service.vnpay;
+package com.cinema.payment_service.entity;
 
 import com.cinema.payment_service.entity.PaymentTransaction;
 import jakarta.persistence.Column;
@@ -14,47 +14,55 @@ import java.time.LocalDateTime;
 import java.util.UUID;
 
 @Entity
-@Table(name = "vnpay_reconciliation", indexes = @Index(columnList = "next_query_at"))
+@Table(name = "payment_reconciliation", indexes =
+        @Index(name = "idx_payment_reconciliation_due", columnList = "payment_method,next_query_at"))
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
-public class VnpayReconciliation {
+public class PaymentReconciliation {
     @Id
     private UUID transactionId;
     private UUID bookingId;
     private String orderReference;
+    @Column(name = "payment_method", length = 40, updatable = false)
+    private String paymentMethod;
     @Column(name = "next_query_at")
     private LocalDateTime nextQueryAt;
     private int attempts;
     private String reviewReason;
     private LocalDateTime publishedAt;
 
-    public VnpayReconciliation(PaymentTransaction transaction) {
+    public PaymentReconciliation(PaymentTransaction transaction) {
         transactionId = transaction.getId();
         bookingId = transaction.getBookingId();
         orderReference = transaction.getOrderInvoiceNumber();
+        paymentMethod = transaction.getPaymentMethod();
         nextQueryAt = transaction.getExpiresAt();
     }
 
-    int claim(LocalDateTime now) {
+    public int claim(LocalDateTime now) {
         nextQueryAt = now.plusSeconds(20);
         return ++attempts;
     }
 
-    void retry(LocalDateTime now) {
+    public void scheduleNextQuery(LocalDateTime nextQueryAt) {
+        this.nextQueryAt = nextQueryAt;
+    }
+
+    public void retry(LocalDateTime now) {
         nextQueryAt = now.plusSeconds(3L * attempts);
     }
 
-    void review(String reason) {
+    public void review(String reason) {
         nextQueryAt = null;
         reviewReason = reason;
     }
 
-    void resolve() {
+    public void resolve() {
         nextQueryAt = null;
         reviewReason = null;
     }
 
-    void published(LocalDateTime now) {
+    public void published(LocalDateTime now) {
         publishedAt = now;
     }
 }

@@ -7,7 +7,7 @@ import com.cinema.payment_service.dto.request.FilmRevenueReportRequest;
 import com.cinema.payment_service.dto.request.PaymentSessionField;
 import com.cinema.payment_service.dto.request.PromotionPreviewRequest;
 import com.cinema.payment_service.dto.request.RefundPaymentRequest;
-import com.cinema.payment_service.dto.momo.MomoIpnRequest;
+import com.cinema.payment_service.dto.request.SepayIncomingTransferRequest;
 import com.cinema.payment_service.dto.response.CinemaRevenueReportResponse;
 import com.cinema.payment_service.dto.response.FilmRevenueReportResponse;
 import com.cinema.payment_service.dto.response.PromotionSelectionResponse;
@@ -27,7 +27,6 @@ import com.cinema.http.RequestAuthUtils;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -35,17 +34,43 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
+import java.util.Map;
+import java.util.LinkedHashMap;
 import java.util.UUID;
+import org.springframework.util.MultiValueMap;
+import org.springframework.web.bind.annotation.RequestParam;
 
 @RestController
 @RequestMapping("/api/payments")
 @RequiredArgsConstructor
-@Slf4j
 public class PaymentController extends BaseController {
 
     private final VietQrService vietQrService;
     private final PaymentSessionService paymentSessionService;
+
+    @GetMapping("/webhooks")
+    public Map<String, String> receiveVnpayIpn(@RequestParam MultiValueMap<String, String> parameters) {
+        Map<String, String> fields = new LinkedHashMap<>();
+        for (var parameter : parameters.entrySet()) {
+            if (!parameter.getKey().startsWith("vnp_")) {
+                continue;
+            }
+            if (parameter.getValue().size() != 1) {
+                return Map.of("RspCode", "97", "Message", "Invalid parameters");
+            }
+            fields.put(parameter.getKey(), parameter.getValue().get(0));
+        }
+        return paymentSessionService.handleVnpayIpn(fields);
+    }
+    @PostMapping(path = "/webhooks", consumes = "application/json")
+    public ResponseEntity<Map<String, Boolean>> receiveSepayIncomingTransfer(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestBody SepayIncomingTransferRequest request) {
+        var status = paymentSessionService.handleSepayIncomingTransfer(authorization, request);
+        return ResponseEntity.status(status).body(Map.of("success", status.is2xxSuccessful()));
+    }
 
     @GetMapping("/vietqr/banks")
     public ResponseEntity<APIResponse<java.util.List<VietQrBankResponse>>> getVietQrBanks() {
@@ -107,7 +132,12 @@ public class PaymentController extends BaseController {
             HttpServletRequest servletRequest,
             @PathVariable UUID bookingId) {
         RequestAuthUtils.requireRole(servletRequest, HeaderNames.ROLE_ADMIN);
-        return ok(SuccessMessage.PAYMENT_REFUND_COMPLETED, paymentSessionService.completeRefund(bookingId));
+        ActionMessageResponse result = paymentSessionService.completeRefund(bookingId);
+        if (SuccessMessage.PAYMENT_REFUND_REQUESTED.getMessage().equals(result.getMessage())) {
+            return ResponseEntity.accepted()
+                    .body(ok(SuccessMessage.PAYMENT_REFUND_REQUESTED, result).getBody());
+        }
+        return ok(SuccessMessage.PAYMENT_REFUND_COMPLETED, result);
     }
 
     @RequestMapping(path = "/revenues/cinemas/search", method = RequestMethod.QUERY)
@@ -173,19 +203,4 @@ public class PaymentController extends BaseController {
                 paymentSessionService.listSelectablePromotions(bookingId, requesterUserId));
     }
 
-    @PostMapping("/webhooks/momo")
-    public ResponseEntity<?> handleMomoWebhook(
-            @RequestBody(required = false) MomoIpnRequest request) {
-        PaymentSessionService.WebhookProcessingResult result = paymentSessionService.handleMomoWebhook(request);
-        log.info(
-                "MOMO_IPN_HTTP_RESPONSE orderId={} requestId={} resultCode={} status={}",
-                request == null || request.orderId() == null ? "" : request.orderId(),
-                request == null || request.requestId() == null ? "" : request.requestId(),
-                request == null || request.resultCode() == null ? "" : request.resultCode(),
-                result.status().value());
-        if (result.status().is2xxSuccessful() && result.status().value() == 204) {
-            return ResponseEntity.noContent().build();
-        }
-        return ResponseEntity.status(result.status()).body(result.body());
-    }
 }

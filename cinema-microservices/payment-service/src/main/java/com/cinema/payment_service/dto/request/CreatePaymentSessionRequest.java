@@ -12,6 +12,8 @@ public class CreatePaymentSessionRequest {
 
     private UUID idempotencyKey;
 
+    private String paymentMethod;
+
     private UUID promotionId;
 
     @PositiveOrZero(message = "Loyalty points used must not be negative")

@@ -21,17 +21,29 @@ public class RefundResponse {
     private String transactionType;
     private String transactionStatus;
     private String orderInfo;
+    private Outcome outcome;
+
+    public enum Outcome { PENDING, COMPLETED, FAILED }
 
     public boolean accepted() {
+        if (outcome != null) {
+            return outcome != Outcome.FAILED;
+        }
         return "00".equals(responseCode);
     }
 
     public boolean completed() {
+        if (outcome != null) {
+            return outcome == Outcome.COMPLETED;
+        }
         return accepted() && "00".equals(transactionStatus)
                 && ("02".equals(transactionType) || "03".equals(transactionType));
     }
 
     public boolean processing() {
+        if (outcome != null) {
+            return outcome == Outcome.PENDING;
+        }
         return "05".equals(transactionStatus) || "06".equals(transactionStatus)
                 || "94".equals(responseCode);
     }

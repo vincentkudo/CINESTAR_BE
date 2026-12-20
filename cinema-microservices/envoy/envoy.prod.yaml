@@ -143,6 +143,12 @@ static_resources:
                               "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
                               disabled: true
                         - match:
+                            path: /api/chat
+                          route:
+                            cluster: chatbot
+                            prefix_rewrite: /chat
+                            timeout: 60s
+                        - match:
                             path: /chat
                           route:
                             cluster: chatbot
